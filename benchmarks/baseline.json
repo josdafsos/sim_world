@@ -1,0 +1,174 @@
+{
+  "days": 60,
+  "repeats": 3,
+  "environment": {
+    "os": "Windows",
+    "cpu": "Intel64 Family 6 Model 142 Stepping 11, GenuineIntel",
+    "python": "3.10.5",
+    "numpy": "2.2.4"
+  },
+  "cases": {
+    "100x100 world": {
+      "map_sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "032fa972628c0e688d47f56d41fcff582e3d770c1e71d5b0f1919ebc2241c984",
+      "ms_per_day": 91.11683166666667,
+      "days_per_second": 10.97492067830351,
+      "daily_ms_per_day": 91.11683166666667,
+      "turn_ms_per_day": 0.0,
+      "turn_us_per_action": null,
+      "actions_per_second": 0.0,
+      "samples": [
+        {
+          "daily_ns": 5179688300,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 5467009900,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 5792705000,
+          "turn_ns": 0
+        }
+      ]
+    },
+    "50x50 world": {
+      "map_sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "7a5f581ea9b4c47d1032de1051e266cca1314ffc9eaeb14f0d38ae47275289a1",
+      "ms_per_day": 19.645443333333333,
+      "days_per_second": 50.902389069696056,
+      "daily_ms_per_day": 19.645443333333333,
+      "turn_ms_per_day": 0.0,
+      "turn_us_per_action": null,
+      "actions_per_second": 0.0,
+      "samples": [
+        {
+          "daily_ns": 1023930500,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 1178726600,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 1257194700,
+          "turn_ns": 0
+        }
+      ]
+    },
+    "30x30 world": {
+      "map_sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "d17537e5e6e888167d6f193b2c071a732ed413d3e92236fc739bad197c3f3c0f",
+      "ms_per_day": 7.460251666666666,
+      "days_per_second": 134.0437353431553,
+      "daily_ms_per_day": 7.460251666666666,
+      "turn_ms_per_day": 0.0,
+      "turn_us_per_action": null,
+      "actions_per_second": 0.0,
+      "samples": [
+        {
+          "daily_ns": 447615100,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 437433400,
+          "turn_ns": 0
+        },
+        {
+          "daily_ns": 451607200,
+          "turn_ns": 0
+        }
+      ]
+    },
+    "100x100 random": {
+      "map_sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
+      "actions": 17455,
+      "creature_turns": 240,
+      "final_cows": 51,
+      "final_sha256": "50756b536e67f24101ea90d97f8ad7dda5ffc92b5b8537e1b0cbc20d258a8462",
+      "ms_per_day": 133.63092999999998,
+      "days_per_second": 7.48329746713579,
+      "daily_ms_per_day": 98.42415333333334,
+      "turn_ms_per_day": 35.20677666666666,
+      "turn_us_per_action": 121.02014322543684,
+      "actions_per_second": 2177.0159548142537,
+      "samples": [
+        {
+          "daily_ns": 6704100100,
+          "turn_ns": 2443899300
+        },
+        {
+          "daily_ns": 5905449200,
+          "turn_ns": 2112406600
+        },
+        {
+          "daily_ns": 5834590400,
+          "turn_ns": 2111042800
+        }
+      ]
+    },
+    "50x50 random": {
+      "map_sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
+      "actions": 17574,
+      "creature_turns": 240,
+      "final_cows": 54,
+      "final_sha256": "74c19aba6dc68ecd670beef9d8929e22d1d5fd46e561a8291ebf7d78b9c8b7ba",
+      "ms_per_day": 49.525816666666664,
+      "days_per_second": 20.191489354542025,
+      "daily_ms_per_day": 18.768426666666667,
+      "turn_ms_per_day": 30.75739,
+      "turn_us_per_action": 105.00986684875383,
+      "actions_per_second": 5914.087231945359,
+      "samples": [
+        {
+          "daily_ns": 1090276000,
+          "turn_ns": 1682625400
+        },
+        {
+          "daily_ns": 1225302100,
+          "turn_ns": 2094516300
+        },
+        {
+          "daily_ns": 1126105600,
+          "turn_ns": 1845443400
+        }
+      ]
+    },
+    "30x30 random": {
+      "map_sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
+      "actions": 16800,
+      "creature_turns": 240,
+      "final_cows": 51,
+      "final_sha256": "9b8eb384e5f6f035103943e3eff3e471a8581f04bfaecc685c3b4be23101e241",
+      "ms_per_day": 39.36772666666666,
+      "days_per_second": 25.40151755439608,
+      "daily_ms_per_day": 6.622953333333333,
+      "turn_ms_per_day": 32.744773333333335,
+      "turn_us_per_action": 116.94561904761905,
+      "actions_per_second": 7112.424915230902,
+      "samples": [
+        {
+          "daily_ns": 438172300,
+          "turn_ns": 2261982100
+        },
+        {
+          "daily_ns": 397377200,
+          "turn_ns": 1964686400
+        },
+        {
+          "daily_ns": 387848900,
+          "turn_ns": 1865486700
+        }
+      ]
+    }
+  }
+}

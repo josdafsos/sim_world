@@ -1,0 +1,125 @@
+{
+  "days": 60,
+  "cases": {
+    "100x100 world": {
+      "map_sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "9ae03ecd05a3b85f2d8e1df954ca442aa6c9c04525487ca1f35bb338a507a46d",
+      "work": {
+        "tile_lookups": 0,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 1200000,
+        "mask_scans": 240,
+        "mask_cells": 2400000,
+        "plant_sums": 110,
+        "plant_sum_cells": 7191400,
+        "plant_random_draws": 7653360,
+        "observations": 0,
+        "movement_costs": 0
+      }
+    },
+    "50x50 world": {
+      "map_sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "71e7677d5e24e12f8a9b565a224fc3c0026944a5c45292d6188647bfed3090da",
+      "work": {
+        "tile_lookups": 0,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 300000,
+        "mask_scans": 240,
+        "mask_cells": 600000,
+        "plant_sums": 60,
+        "plant_sum_cells": 1557475,
+        "plant_random_draws": 1655778,
+        "observations": 0,
+        "movement_costs": 0
+      }
+    },
+    "30x30 world": {
+      "map_sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
+      "actions": 0,
+      "creature_turns": 0,
+      "final_cows": 0,
+      "final_sha256": "567dfc21d779f19bd755cbcc8d338f8f6d4c4e5c89adcf8012e80ae02b99c49f",
+      "work": {
+        "tile_lookups": 0,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 108000,
+        "mask_scans": 240,
+        "mask_cells": 216000,
+        "plant_sums": 60,
+        "plant_sum_cells": 538550,
+        "plant_random_draws": 571368,
+        "observations": 0,
+        "movement_costs": 0
+      }
+    },
+    "100x100 random": {
+      "map_sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
+      "actions": 17455,
+      "creature_turns": 240,
+      "final_cows": 51,
+      "final_sha256": "2caf8239a1dedf625f8b4eab3e26064c60086caa2a0d8d2a93aec96ce1f79ad3",
+      "work": {
+        "tile_lookups": 276051,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 1200000,
+        "mask_scans": 240,
+        "mask_cells": 2400000,
+        "plant_sums": 109,
+        "plant_sum_cells": 7157500,
+        "plant_random_draws": 7617476,
+        "observations": 29541,
+        "movement_costs": 135152
+      }
+    },
+    "50x50 random": {
+      "map_sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
+      "actions": 17574,
+      "creature_turns": 240,
+      "final_cows": 54,
+      "final_sha256": "91c853a221a90f7d2c34c45ad2d9c3071da358913bcda9ab2069d17f3a7e963c",
+      "work": {
+        "tile_lookups": 276967,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 300000,
+        "mask_scans": 240,
+        "mask_cells": 600000,
+        "plant_sums": 60,
+        "plant_sum_cells": 1452675,
+        "plant_random_draws": 1546254,
+        "observations": 29630,
+        "movement_costs": 135544
+      }
+    },
+    "30x30 random": {
+      "map_sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
+      "actions": 16800,
+      "creature_turns": 240,
+      "final_cows": 51,
+      "final_sha256": "dce48c0e19c5a3a2b0401141593211eb3cc7a0c995489b3f497293187cdf79b9",
+      "work": {
+        "tile_lookups": 269311,
+        "stack_probes": 0,
+        "water_pads": 120,
+        "water_pad_cells": 108000,
+        "mask_scans": 240,
+        "mask_cells": 216000,
+        "plant_sums": 60,
+        "plant_sum_cells": 465600,
+        "plant_random_draws": 494628,
+        "observations": 28842,
+        "movement_costs": 132683
+      }
+    }
+  }
+}

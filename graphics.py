@@ -3,18 +3,15 @@ Module to implement simple graphics operations
 
 """
 
+from pathlib import Path
+
 import pygame
 
 
 class Graphics:
-    """
-    Note must be reworked as singleton in future
-    """
-
     def __init__(self):
         # --- Initialize pygame ---
         self.screen = None
-        pygame.init()
         self.WIDTH, self.HEIGHT = 600, 600  # window size
 
 
@@ -26,6 +23,7 @@ class Graphics:
         :return: screen instance on which visualization happens
         """
         if self.screen is None:
+            pygame.init()
             self.screen = pygame.display.set_mode((self.WIDTH, self.HEIGHT))
             pygame.display.set_caption("Sim world")
 
@@ -37,14 +35,17 @@ class Graphics:
         otherwise returns tuple(255, 255, 255) used as an error texture
         :param texture_path - string with name of a texture file with its extension
         """
+        if not texture_path or Path(texture_path).name != texture_path:
+            raise ValueError("Expected a texture file name")
         if texture_path not in self.textures:
             try:
-                self.textures[texture_path] = pygame.image.load("textures//" + texture_path).convert_alpha()
-            except:
+                path = Path(__file__).resolve().parent / "textures" / texture_path
+                image = pygame.image.load(path)
+                self.textures[texture_path] = image.convert_alpha() if pygame.display.get_surface() else image
+            except (OSError, pygame.error):
                 print(F"texture file {texture_path} could not be found")
                 self.textures[texture_path] = (255, 255, 255)
         return self.textures[texture_path]
 
 
-graphics = Graphics()  # rework as singleton to avoid this instance
-
+graphics = Graphics()

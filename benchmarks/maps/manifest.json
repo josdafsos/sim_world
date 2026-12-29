@@ -1,0 +1,23 @@
+{
+  "100": {
+    "sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
+    "sources": 121,
+    "wet_tiles": 627,
+    "flooded_tiles": 85,
+    "vegetated_tiles": 3623
+  },
+  "50": {
+    "sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
+    "sources": 21,
+    "wet_tiles": 121,
+    "flooded_tiles": 17,
+    "vegetated_tiles": 782
+  },
+  "30": {
+    "sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
+    "sources": 7,
+    "wet_tiles": 61,
+    "flooded_tiles": 7,
+    "vegetated_tiles": 298
+  }
+}

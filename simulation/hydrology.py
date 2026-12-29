@@ -1,0 +1,98 @@
+"""Water state, flow and soil erosion on a wrapped grid."""
+
+import numpy as np
+
+import world_properties
+
+
+SHIFTS = ((0, -1), (0, 1), (-1, 0), (1, 0))
+
+
+class Water:
+    __slots__ = ("tile", "absorption_coeff")
+
+    # common water constants
+    MOISTURE_LEVEL_TO_RISE_HEIGHT = 0.8  # if moisture reaches this level, water level starts to rise
+    FLOW_RATE_TIME_CONSTANT = 0.5  # defines the speed at which water propagates into nearby tiles
+    MAX_SOURCE_OUTPUT = 0.05
+    MIN_SOURCE_OUTPUT = 0.001
+    MOISTURE_TO_WATER_LEVEL_COEFF = 0.10  # defines the ratio at which water level increases wrt to moisture increase
+
+    def __init__(self, self_tile):
+        self.tile = self_tile
+        self.absorption_coeff = 0.0
+
+    # The matrix solver is the single source of water state for physics and drawing.
+    @property
+    def moisture_level(self):
+        return self.tile.world.moisture_level_mat[self.tile.in_map_position]
+
+    @property
+    def relative_height(self):
+        return self.tile.world.water_relative_height[self.tile.in_map_position]
+
+    @property
+    def absolute_height(self):
+        return self.tile.height_level + self.relative_height
+
+    @property
+    def source_intensity(self):
+        return self.tile.world.water_source_mat[self.tile.in_map_position]
+
+    def add_water_source(self, intensity: float):
+        self.tile.world.update_water_source(self.tile.in_map_position, intensity)
+
+    def update_absorbtion_coeff(self):
+        self.absorption_coeff = 0.0
+        for soil_type in self.tile.content_dict:  # taking absorption proportionally to the soil %
+            self.absorption_coeff += (world_properties.soil_types[soil_type]["water absorption"] *
+                                      self.tile.content_dict[soil_type])
+        self.tile.world.update_absorbtion_coeff(self.tile.in_map_position, self.absorption_coeff)
+
+
+def step_water(world):
+    """Distribute water to lower cardinal neighbors, including wrapped edges."""
+    height = world.height_mat + world.water_relative_height
+    padded_height = np.pad(height, 1, mode="wrap")
+    rows, cols = world.map_size
+    neighbors = tuple((slice(1 + dy, 1 + dy + rows), slice(1 + dx, 1 + dx + cols))
+                      for dy, dx in SHIFTS)
+    absorption = world.absorbtion_coeff_mat * (1 - 0.95 * world.height_mat)
+    absorption *= 1 - 0.5 * world.vegetation_presence_map
+
+    moisture = world.moisture_level_mat
+    available = moisture * Water.FLOW_RATE_TIME_CONSTANT
+    destinations = np.ones_like(height)  # include the source tile
+    flow_out = np.zeros_like(height)
+    for region in neighbors:
+        lower = padded_height[region] < height
+        np.add(flow_out, available, out=flow_out, where=lower)
+        destinations += lower
+    flow_out /= destinations
+
+    padded_rate = np.pad(available / destinations, 1, mode="wrap")
+    flow_in = np.zeros_like(height)
+    for region in neighbors:
+        np.add(flow_in, padded_rate[region], out=flow_in, where=padded_height[region] > height)
+
+    flow_difference = flow_in - flow_out
+    moisture += world.water_source_mat + flow_difference - absorption
+    moisture[moisture < 1e-4] = 0
+    np.minimum(moisture, 1, out=moisture)
+    depth = world.water_relative_height
+    np.subtract(moisture, Water.MOISTURE_LEVEL_TO_RISE_HEIGHT, out=depth)
+    depth *= Water.MOISTURE_TO_WATER_LEVEL_COEFF
+    np.maximum(depth, 0, out=depth)
+
+    # Computing erosion due to flow
+    height_diff = np.tanh(flow_difference) * 3e-4  # limiting the maximum height difference per step
+    eroding_tiles = np.abs(height_diff) > 1e-7
+    intaking_water_tiles = flow_out < 1e-8  # tiles that intake water, but it does not flow further
+    flow_through_tiles = np.bitwise_not(intaking_water_tiles)  # tiles that have a through flow
+
+    # Resolve only eroding cells in Python, in their original row-major order.
+    change = height_diff.ravel()
+    for i in np.flatnonzero(intaking_water_tiles & eroding_tiles).tolist():
+        world.flat_tiles[i].change_height_and_content(-change[i] * 0.01, "sand")
+    for i in np.flatnonzero(flow_through_tiles & eroding_tiles).tolist():
+        world.flat_tiles[i].change_height_and_content(-abs(change[i]), "rock")

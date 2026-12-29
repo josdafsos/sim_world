@@ -2,7 +2,7 @@ import pygame
 import time
 
 def world_step(world, action, key_idx_list):
-    if time.time() - action["last call time"] > 0.200 / (action["steps in row"] + 1):
+    if time.monotonic() - action["last call time"] > 0.200 / (action["steps in row"] + 1):
         if world.autoplay:
             world.autoplay = False
             print("world autoplay disabled")
@@ -13,41 +13,41 @@ def world_step(world, action, key_idx_list):
                 print("making steps")
                 world.multiple_steps(action["steps in row"])
                 world.step()
-        action["last call time"] = time.time()
+        action["last call time"] = time.monotonic()
         action["steps in row"] = min(action["steps in row"] + 1, 100)
 
 def world_autoplay(world, action, pressed_key_idx_list):
-    action["last call time"] = time.time()
-    if time.time() - action["last release time"] < 0.300:
+    action["last call time"] = time.monotonic()
+    if time.monotonic() - action["last release time"] < 0.300:
         world.autoplay = True
         print("world autoplay enabled")
     action["steps in row"] = min(action["steps in row"] + 1, 30)
 
 def world_autoplay_single_key_press(world, action, pressed_key_idx_list):
-    if time.time() - action["last call time"] > 0.500 and not world.autoplay:
+    if time.monotonic() - action["last call time"] > 0.500 and not world.autoplay:
         world.autoplay = True
         print("world autoplay enabled")
         action["steps in row"] = min(action["steps in row"] + 1, 2)
-        action["last call time"] = time.time()
+        action["last call time"] = time.monotonic()
 
 
 def camera_move(world, action, pressed_key_idx_list):
-    if time.time() - action["last call time"] > 0.150 / (action["steps in row"] + 1):
+    if time.monotonic() - action["last call time"] > 0.150 / (action["steps in row"] + 1):
         for action_idx in pressed_key_idx_list:
             world.camera_move(action["extra"][action_idx])
-        action["last call time"] = time.time()
+        action["last call time"] = time.monotonic()
         action["steps in row"] = min(action["steps in row"] + 1, 30)
 
 def camera_fit(world, action, pressed_key_idx_list):
-    action["last call time"] = time.time()
-    if time.time() - action["last release time"] < 0.300:
+    action["last call time"] = time.monotonic()
+    if time.monotonic() - action["last release time"] < 0.300:
         world.camera_fit_view()
     action["steps in row"] = min(action["steps in row"] + 1, 30)
 
 def switch_drawing_enabled(world, action, pressed_key_idx_list):
-    if time.time() - action["last call time"] > 0.500:
+    if time.monotonic() - action["last call time"] > 0.500:
         world.enable_visualization = not world.enable_visualization
-        action["last call time"] = time.time()
+        action["last call time"] = time.monotonic()
         action["steps in row"] = min(action["steps in row"] + 1, 2)
         if world.enable_visualization:
             print("Visualization enabled")
@@ -58,22 +58,22 @@ keys_list = (
     {
         "keys": (pygame.K_SPACE,),
         "action": world_step,
-        "last call time": time.time(),
-        "last release time": time.time() - 5,
+        "last call time": time.monotonic(),
+        "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },
     {
         "keys": (pygame.K_SPACE,),
         "action": world_autoplay,
-        "last call time": time.time(),
-        "last release time": time.time() - 5,
+        "last call time": time.monotonic(),
+        "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },
     {
         "keys": (pygame.K_p,),
         "action": world_autoplay_single_key_press,
-        "last call time": time.time(),
-        "last release time": time.time() - 5,
+        "last call time": time.monotonic(),
+        "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },
     {
@@ -84,9 +84,9 @@ keys_list = (
                  pygame.K_x,
                  pygame.K_z,),
         "action": camera_move,
-        "last call time": time.time(),
+        "last call time": time.monotonic(),
         "steps in row": 0,
-        "last release time": time.time() - 5,
+        "last release time": time.monotonic() - 5,
         "extra": ("up",
                   "down",
                   "left",
@@ -98,15 +98,15 @@ keys_list = (
     {
         "keys": (pygame.K_z,),
         "action": camera_fit,
-        "last call time": time.time(),
-        "last release time": time.time() - 5,
+        "last call time": time.monotonic(),
+        "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },
     {
         "keys": (pygame.K_c,),
         "action": switch_drawing_enabled,
-        "last call time": time.time(),
-        "last release time": time.time() - 5,
+        "last call time": time.monotonic(),
+        "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },
 )
@@ -129,30 +129,7 @@ def parse_actions(world, key_pressed, is_pressed: bool) -> None:
                     pressed_key_idx_list.append(idx)  # TODO this list can be excluded, but it requires also to rework action functions a bit
                     action["action"](world, action, pressed_key_idx_list)
                 else:  # case when the button is released
-                    action["last release time"] = time.time()
+                    action["last release time"] = time.monotonic()
                 break
         if not pressed_key_idx_list:
             action["steps in row"] = 0
-
-    # previous method that obtained pressed keys itself:
-    #keys = pygame.key.get_pressed()
-    # for action in keys_list:
-    #     pressed_key_idx_list = []
-    #     for idx, single_key in enumerate(action["keys"]):
-    #         if keys[single_key]:
-    #             pressed_key_idx_list.append(idx)
-    #     if not pressed_key_idx_list:
-    #         if action["steps in row"] > 0:
-    #             action["last release time"] = time.time()
-    #             action["steps in row"] = 0
-    #     else:
-    #         action["action"](world, action, pressed_key_idx_list)
-
-
-
-
-
-
-
-
-

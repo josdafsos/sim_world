@@ -2,125 +2,50 @@
 
 import random
 
-from agents.base_agents import Agent, DQNBaseClass, MemoryFrameStack, EvolBaseClass
+from agents.core import Agent, EvolBaseClass
 import creatures
-import math
+
+
+def _cow_reward(metadata):
+    # A full merge ends a stack's trajectory without any casualties.
+    died = metadata.get("dead", metadata["species_cnt"] < 1)
+    return metadata["species_cnt_change"] - int(died)
 
 
 class RandomCow(Agent):
-
-    def __init__(self):
+    def __init__(self, rng=None):
+        self.rng = random if rng is None else rng
         _, self.action_space = creatures.Cow.get_observation_action_spaces()
 
-    def predict(self, obs) -> tuple[tuple[int, int], int]:
-
-        #action = ((random.randint(-1, 1), random.randint(-1, 1)), random.randint(0, 2))
-        action = random.randint(0, self.action_space - 1)
-        return action
-
-    def learn(self, old_obs, new_obs, action) -> None:
-        """ It never learns anything"""
-        pass
-
-
-class DQNCow(DQNBaseClass):
-
-    AGENT_NAME = "dqn_cow"
-
-    def __init__(self,
-                 agent_version: str = "new_agent",
-                 verbose: int = 0,
-                 epsilon: float | tuple[float, float, int] = 0.3,
-                 learning_enabled: bool = True):
-
-        super().__init__(agent_version,
-                         verbose,
-                         creatures.Cow,
-                         epsilon=epsilon,
-                         gradient_steps=-1,
-                         learning_enabled=learning_enabled)
-
-    def _get_is_done(self, new_obs, metadata={}):
-        return metadata["species_cnt"] < 1  # creature is dead
-
-    def _compute_reward(self, old_obs, new_obs, action, metadata={}):
-        extra_penalty = 0
-        extra_bonus = 0
-        # extra_bonus += 5 * int(new_obs[4] > 2)  # extra reward for staying together
-        # extra_penalty += 1 * int(new_obs[4] < 0.2)  # small penalty for walking alone to avoid unnecessary splits,
-        extra_penalty += 1 * int(metadata["species_cnt"] < 1)  # if zero creatures left, it is dead and extra penalty for it
-        reward = metadata["species_cnt_change"] - extra_penalty + extra_bonus  # species_cnt_change value
-
-        return reward
-
-
-class DQNWolf(DQNBaseClass):
-
-    AGENT_NAME = "dqn_wolf"
-
-    def __init__(self,
-                 agent_version: str = "new _agent",
-                 verbose: int = 0,
-                 learning_enabled: bool = True):
-
-        super().__init__(agent_version,
-                         verbose,
-                         creatures.Wolf,
-                         epsilon=0.1,
-                         gradient_steps=-1,
-                         learning_enabled=learning_enabled)
-
-    def _get_is_done(self, new_obs):
-        return new_obs[4] < 1e-5  # creature is dead
-
-    def _compute_reward(self, old_obs, new_obs, action):
-        extra_penalty = 0
-        # extra_penalty = 0.01 * int(new_obs[4] == 1)  # small penalty for walking alone to avoid unnecessary splits
-        reward = new_obs[5] - extra_penalty  # species_cnt_change value
-
-        return reward
-
-
-class DQNMemoryWolf(MemoryFrameStack, DQNBaseClass):
-
-    AGENT_NAME = "dqn_memory_wolf"
-
-    def __init__(self, agent_version: str = "new_agent", verbose: int = 0):
-        MemoryFrameStack.__init__(self, memory_frame_stack_length=10)
-        DQNBaseClass.__init__(self, agent_version,
-                              verbose,
-                              creatures.Wolf,
-                              epsilon=0.20,
-                              gradient_steps=-1)
-
-    def _get_is_done(self, new_obs):
-        return new_obs[4] < 1e-5  # creature is dead
-
-    def _compute_reward(self, old_obs, new_obs, action):
-        extra_penalty = 0
-        # extra_penalty = 0.01 * int(new_obs[4] == 1)  # small penalty for walking alone to avoid unnecessary splits
-        reward = new_obs[5] - extra_penalty  # species_cnt_change value
-        return reward
+    def predict(self, obs) -> int:
+        return self.rng.randint(0, self.action_space - 1)
 
 
 class NeatCow(EvolBaseClass):
+    AGENT_NAME = "neat_cow"
 
-    def __init__(self, model):
-        super().__init__(creature_cls_or_operation_space=creatures.Cow)
+    def __init__(self, model, *, reward_sink=None):
+        super().__init__(creature_cls_or_operation_space=creatures.Cow, reward_sink=reward_sink)
         self.model = model
 
-    def _compute_reward(self, old_obs, new_obs, action, metadata={}):
-        extra_penalty = 0
-        extra_bonus = 0
-        # extra_bonus += 5 * int(new_obs[4] > 2)  # extra reward for staying together
-        # extra_penalty += 1 * int(new_obs[4] < 0.2)  # small penalty for walking alone to avoid unnecessary splits,
-        extra_penalty += 1 * int(metadata["species_cnt"] < 1)  # if zero creatures left, it is dead and extra penalty for it
-        reward = metadata["species_cnt_change"] - extra_penalty + extra_bonus  # species_cnt_change value
-
-        return reward
+    def _compute_reward(self, old_obs, new_obs, action, metadata):
+        return _cow_reward(metadata)
 
     def predict(self, obs) -> int:
-        action = self.model.activate(obs)[0]
-        # single output continuous action is mapped to integer value
-        return round(self.action_space * (math.atan(action) + math.pi/2) / math.pi) - 1
+        outputs = self.model.activate(obs)
+        if len(outputs) == 1:
+            # Previously saved single-output genomes used tanh. Cover the full
+            # action space and clamp outliers from other activation functions.
+            index = int((outputs[0] + 1) * self.action_space / 2)
+            return max(0, min(self.action_space - 1, index))
+        if len(outputs) != self.action_space:
+            raise ValueError(f"Expected {self.action_space} NEAT outputs, got {len(outputs)}")
+        return max(range(self.action_space), key=outputs.__getitem__)
 
+
+def __getattr__(name):
+    """Preserve the original DQN imports without loading Torch in every worker."""
+    if name in {"DQNCow", "DQNMemoryWolf", "DQNWolf"}:
+        from agents import dqn
+        return getattr(dqn, name)
+    raise AttributeError(name)

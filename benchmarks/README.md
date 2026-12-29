@@ -1,0 +1,162 @@
+# Simulation benchmarks
+
+Run from the repository root with the project environment active. In PowerShell
+you can substitute `.\env\Scripts\python.exe` for `python`.
+
+## Hardware-independent regression test
+
+```sh
+python -m benchmarks.work
+python -m benchmarks.work --json after.json
+```
+
+The test runs **60 simulated days once per case** on the 100×100, 50×50 and
+30×30 maps without creatures, then on the same maps with `RandomCow`. It counts
+operations during simulation steps and checks the [saved limits](work_baseline.json).
+It exits with code 1 if any count increases, a counter disappears or the
+workload changes. Reductions pass and are reported separately. Each operation
+has its own budget so fewer calls in one area cannot hide extra work elsewhere.
+
+| JSON counters | What they count |
+| --- | --- |
+| `mask_scans`, `mask_cells` | Calls to NumPy `flatnonzero` or `argwhere` and input cells scanned for vegetation and erosion |
+| `water_pads`, `water_pad_cells` | Terrain `pad` calls and input cells used for wrapped water flow |
+| `plant_sums`, `plant_sum_cells` | NumPy sums in plant code and input values, currently 25 moisture values per sum |
+| `plant_random_draws` | Direct calls to `random.random()` in plant code, including seed spread |
+| `observations`, `movement_costs` | Cow observation builds and movement difficulty calculations, including nine per compiled neighborhood |
+| `tile_lookups`, `stack_probes` | Occupancy queries and entries actually visited in the creature list during those queries |
+
+Seed spreading reuses the list of plants that survived growth. The saved
+scenarios scan three full masks per day, down from four. That saves 600,000
+cell checks over 60 days on the 100×100 map. The optional [native loop](../README.md#accelerate-seed-spreading)
+preserves the draw count, including draws inside planting callbacks. Its
+interpreter overhead reduction shows up in local timings.
+
+The original 100×100 random case examined 12,919,713 stacks across 276,447
+lookups. The tile index handles occupancy with zero list scans. Recording
+casualties directly removes 44 redundant observations and 396 lookups.
+Batching reduces plant sums from 286,300 calls to 109 while still summing
+7,157,500 moisture values. The saved budgets remain the original reference.
+The one-day test in `tests/test_architecture.py` also guards the optimized paths.
+The movement cache adds three array copies on the first turn and up to three
+array comparisons per subsequent turn on unchanged terrain. These scans are
+outside the vegetation and erosion mask counters.
+Use `--json` to see counters omitted from the console summary.
+
+The test also checks the map digest, actions, creature turns, final population
+and a fingerprint of tiles, creatures and bodies. For this fingerprint only,
+floating-point values are rounded to eight decimal places to reduce sensitivity
+to numerical differences. Use the same Python and NumPy versions for repeatable
+random streams and numerical behavior. If a change affects the trajectory,
+review the workload before comparing costs.
+
+These counts cover selected hot paths. They cannot predict throughput, memory
+traffic or the cost of a new implementation inside a native library. Review the
+counters when replacing a measured operation. Run this command in its own
+process because the counters temporarily wrap simulation functions.
+
+For an intentional baseline revision, use `python -m benchmarks.work --record candidate.json`
+to write a new file without checking limits. Inspect the changes before adopting
+them. Use `--baseline candidate.json` to check against that file.
+
+## What stays fixed
+
+- Each [saved map](maps/manifest.json) is a compressed JSON snapshot of a
+  `consistent_random` world after 80 days. It stores elevation, soil fractions,
+  water sources, moisture, water depth, plant species, counts, sizes and moisture
+  buffers, plus the starting positions and simulation seed.
+- The runner checks each snapshot's SHA-256 digest and restores a fresh copy
+  for every trial. It rebuilds neighbor caches and derived soil properties.
+  Map setup and final state checks are excluded from measurement.
+- Both modes start on day 80 with the same map and random seeds. The cow cases
+  start with ten stacks of five cows on every map. The normal population
+  monitor runs daily and adds one stack when the population falls below 50.
+  Splits, births, feeding, merging and deaths remain active. Population and
+  action counts can therefore vary across days and maps.
+- The world's Python and NumPy streams are reseeded after setup. Repeats must match in action
+  counts, number of creature turns and final world state. The benchmark stops
+  if they diverge. Neither mode renders or trains a neural network.
+
+## Finding bottlenecks
+
+See the [observation and JIT results](observation_profile.md) for the latest
+profile and the [seed spreading results](seed_spread_profile.md) for the
+preceding measurements.
+
+```sh
+python -m benchmarks.profile_simulation --json profile.json
+```
+
+The [profiler](profile_simulation.py) runs each 60-day scenario three times
+with phase timers and once separately with `cProfile`. It checks every pass
+against the exact map, transition counts, population and final state in the
+[seed spreading run](seed_spread_timing.json). The [saved profile](observation_profile.json)
+uses [JIT movement](../README.md#jit-for-training-workers) and
+[native seed spreading](../README.md#accelerate-seed-spreading).
+
+The phase columns add up to the total time per simulated day. The report
+selects the median trial by total time. Growth includes moisture sampling,
+growth and plant deaths. Water includes erosion. Observations include frame
+building and metadata during creature turns. Respawn observations count
+toward other daily work. Other turn time includes decisions and actions.
+
+Use the phase timers to compare costs and the function pass to locate the
+code responsible. The function pass records calls and milliseconds across
+the whole run. Self time excludes nested Python functions. Inclusive time
+includes them, so adding parent and child times would count work twice.
+Built-in calls are charged to the calling Python function. Profiling adds
+overhead, especially to short functions. Use the ordinary timing benchmark
+for throughput comparisons.
+
+## Optional timing on a single machine
+
+```sh
+python -m benchmarks.simulation
+python -m benchmarks.simulation --compare benchmarks/baseline.json --json timing.json
+```
+
+The timing benchmark uses a separate two-day warm-up, then runs the same
+60 days three times per case. For a quick check, use `--days 2 --repeats 1`.
+The [timing baseline](baseline.json) uses an exact final state fingerprint.
+The [post-refactor run](refactor_timing.json) contains the three trials on
+each of the same six workloads. Every exact fingerprint and action count
+matched the original. These timings describe one machine and are excluded
+from the operation budgets.
+
+The [seed spreading run](seed_spread_timing.json) used the compiled extension.
+Compare against `refactor_timing.json` to isolate the changes made since the
+architecture refactor. The daily phase includes seed spreading. The creature
+turn phase runs separately and can fluctuate independently.
+
+Each timed call uses `perf_counter_ns()` around `Terrain.step()`. Without
+creatures a call advances a day. With creatures a typical day has four
+six-hour turns followed by the daily update. Comparing calls per second would
+give the two modes different units of work.
+
+| Metric | Meaning |
+| --- | --- |
+| ms/day, days/s | Total simulation cost and throughput, including creature turns |
+| daily ms | Daily update time per day, including water, vegetation, item decay, births and monitoring |
+| turns ms | Time per day spent in creature turns, including observations, decisions and actions |
+| actions | Completed agent transitions across the timed days in one trial |
+| us/action | Microseconds in creature turns per completed action |
+| actions/s | Agent transitions per second including daily world updates |
+| time delta | Relative change in ms/day from `--compare`. Negative values are faster. |
+
+Use **turns ms** to isolate creature work. Grazing and random decisions change
+the subsequent world, so subtracting the two modes would mix creature time
+with differences in vegetation and other daily work.
+
+Results use the trial with the median total time, averaging the middle two
+for even repeat counts. JSON contains all raw phase timings in nanoseconds.
+The comparison requires the same day count and reports `changed` if map or
+workload checks differ. Inspect these changes before attributing a speedup
+to optimization. Compare on the same machine under similar load.
+
+## Maintaining fixtures
+
+The runner never creates or replaces missing maps. Restore missing or changed
+files from version control. To create a separate set for deliberate future
+revisions, use `python -m benchmarks.maps new-maps`. This requires a new
+directory and leaves the benchmark fixtures alone. Retain the original maps
+and their baseline for historical comparisons.

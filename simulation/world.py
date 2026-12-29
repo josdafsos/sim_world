@@ -1,0 +1,242 @@
+"""Headless simulation coordinator. No rendering, input or learning backend."""
+
+from __future__ import annotations
+
+import random
+import time
+import warnings
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+import vegetation
+from simulation.grid import Tile, build_grid
+from simulation.hydrology import step_water
+from tile_items import TileItem
+
+if TYPE_CHECKING:
+    from agents.core import Agent
+    from base_creatures import Creature
+
+
+DEFAULT_JIT = True
+
+
+class World:
+    """One wrapped world. Pass a seed to isolate its random streams from other jobs."""
+
+    HOURS_PER_STEP = 6
+    MONITORING_PERIOD = 10
+
+    def __init__(self, size: tuple[int, int], *, generation_method="random", verbose=0,
+                 reset_on_dead_world=True, steps_to_reset_world=-1,
+                 creatures_to_respawn: tuple[tuple[type[Creature], Agent, int], ...] | None = None,
+                 seed: int | None = None, jit: bool = DEFAULT_JIT):
+        if len(size) != 2 or min(size) < 1:
+            raise ValueError("Both map dimensions must be positive")
+        self.map_size = size
+        self.map_generation_method = generation_method
+        self.rng = random if seed is None else random.Random(seed)
+        self.numpy_rng = np.random if seed is None else np.random.RandomState(seed % 2**32)
+        self.verbose = verbose
+        self.reset_on_dead_world = reset_on_dead_world
+        self.steps_to_reset_world = steps_to_reset_world
+        self.creatures_to_respawn = creatures_to_respawn
+        self.movement_frame = None
+        if jit:
+            try:
+                from simulation.jit_movement import movement_frame
+            except ModuleNotFoundError as exc:
+                raise ImportError("Install requirements-jit.txt for movement JIT or pass jit=False") from exc
+            self.movement_frame = movement_frame
+
+        self.reset()
+
+    def reset(self):
+        for creature in getattr(self, "creatures", ()):
+            creature.tile.occupant = None
+        self.total_steps = self.current_time_hours = 0
+        self.movement_cache = None
+        self._day_costs = {}
+        self._movement_snapshot = None
+        self._seed_sources = None
+        self.creatures = []
+        self.items_prepare_step_list = []
+        self.items_step_list = []
+        self.height_mat = np.zeros(self.map_size)
+        self.water_source_mat = np.zeros(self.map_size)
+        self.moisture_level_mat = np.zeros(self.map_size)
+        self.water_relative_height = np.zeros(self.map_size)
+        self.absorbtion_coeff_mat = np.zeros(self.map_size)
+        self.vegetation_presence_map = np.zeros(self.map_size)
+        self.terrain_map = build_grid(self)
+        self.flat_tiles = tuple(tile for row in self.terrain_map for tile in row)
+
+    def step(self):
+        """Advance one creature turn or one daily environment update."""
+        if self.verbose:
+            start = time.perf_counter()
+        if self.creatures and self.current_time_hours <= 24 - self.HOURS_PER_STEP:
+            self._step_turn()
+        else:
+            self._step_day()
+        if self.verbose:
+            print(f"Step {self.total_steps} took {time.perf_counter() - start:.4f} seconds")
+
+    def _step_turn(self):
+        # Terrain arrays are writable by clients between turns. Check once per
+        # turn, outside the per-creature loop, including direct NumPy edits.
+        terrain = self.height_mat, self.moisture_level_mat, self.water_relative_height
+        if self._movement_snapshot is None or any(
+                not np.array_equal(now, old) for now, old in zip(terrain, self._movement_snapshot)):
+            self._day_costs.clear()
+            self._movement_snapshot = tuple(matrix.copy() for matrix in terrain)
+        self.movement_cache = self._day_costs
+        try:
+            # New stacks wait for the next turn. Killed stacks skip their action.
+            for creature in self.creatures.copy():
+                creature.make_actions()
+        finally:
+            self.movement_cache = None
+        self.current_time_hours += self.HOURS_PER_STEP
+
+    def _step_day(self):
+        self.current_time_hours = 0
+        self._seed_sources = self.prepare_step_vegetation_mat()
+        for item in self.items_prepare_step_list.copy():
+            item.prepare_step()
+        for item in self.items_step_list.copy():
+            item.step()
+        self.step_water_mat()
+        self.step_vegetation_mat()
+        for creature in self.creatures:
+            creature.new_day()
+        if self.total_steps % self.MONITORING_PERIOD == 0:
+            self.monitor()
+        self.total_steps += 1
+
+    def multiple_steps(self, steps_cnt):
+        for _ in range(steps_cnt):
+            self.step()
+
+    def prepare_step_vegetation_mat(self):
+        return vegetation.prepare_growth(self)
+
+    def step_water_mat(self):
+        self._day_costs.clear()
+        self._movement_snapshot = None
+        step_water(self)
+
+    def step_vegetation_mat(self):
+        sources, self._seed_sources = self._seed_sources, None
+        vegetation.spread_seeds(self, sources)
+
+    def get_tile_by_index(self, tile_index, offset=(0, 0)):
+        row = (tile_index[0] + offset[0]) % self.map_size[0]
+        col = (tile_index[1] + offset[1]) % self.map_size[1]
+        return self.terrain_map[row][col]
+
+    def get_creature_on_tile(self, tile: Tile):
+        return tile.occupant if tile.world is self else None
+
+    def add_creature(self, creature: Creature, position=None):
+        """Register a living stack. Explicit placements must refer to a free tile."""
+        if creature.tile is not None and creature.tile.occupant is creature:
+            raise ValueError("Stack already registered")
+        if position is None:
+            position = (self.rng.randrange(self.map_size[0]), self.rng.randrange(self.map_size[1]))
+            tile = self.get_tile_by_index(position)
+            if self.get_creature_on_tile(tile) is not None:
+                available = [t for t in self.flat_tiles if t.occupant is None]
+                if not available:
+                    return
+                tile = self.rng.choice(available)
+        else:
+            tile = self.get_tile_by_index(position)
+            if tile.occupant is not None:
+                raise ValueError(f"Tile {tile.in_map_position} already occupied")
+
+        # Initial observations historically precede registration.
+        creature.set_tile(tile)
+        tile.occupant = creature
+        self.creatures.append(creature)
+
+    def move_creature(self, creature: Creature, destination: Tile):
+        """Change both sides of the occupancy index without rebuilding observations."""
+        origin = creature.tile
+        if (creature.world is not self or origin.occupant is not creature or
+                destination.world is not self or
+                self.get_tile_by_index(destination.in_map_position) is not destination):
+            raise ValueError("Stack and destination must belong to this world")
+        if origin is destination:
+            return
+        if destination.occupant is not None:
+            raise ValueError("Destination already occupied")
+        origin.occupant = None
+        destination.occupant = creature
+        creature.tile = destination
+
+    def remove_creature(self, creature: Creature) -> bool:
+        if creature.world is not self or creature.tile.occupant is not creature:
+            return False
+        self.creatures.remove(creature)
+        creature.tile.occupant = None
+        return True
+
+    def monitor(self):
+        """Check reset conditions and restore populations below their thresholds."""
+        if self.reset_on_dead_world and not self.vegetation_presence_map.any():
+            if self.verbose:
+                print("The world has no vegetation, resetting...")
+            self.reset()
+            return
+        if 0 < self.steps_to_reset_world < self.total_steps:
+            if self.verbose:
+                print(f"Maximum world steps of {self.steps_to_reset_world} reached, resetting...")
+            self.reset()
+            return
+
+        if self.creatures_to_respawn:
+            counts = {}
+            for creature in self.creatures:
+                counts[creature.TYPE] = counts.get(creature.TYPE, 0) + creature.species_cnt
+            for species, policy, minimum in self.creatures_to_respawn:
+                if counts.get(species.TYPE, 0) < minimum:
+                    self.add_creature(species(policy))
+
+    def add_active_item(self, item: TileItem):
+        if item.HAS_PREPARE_STEP:
+            self.items_prepare_step_list.append(item)
+        if item.HAS_STEP:
+            self.items_step_list.append(item)
+
+    def delete_active_item(self, item: TileItem) -> None:
+        is_deleted = False  # flag to check if the item was deleted from any of the lists
+        if item in self.items_prepare_step_list:
+            self.items_prepare_step_list.remove(item)
+            is_deleted = True
+        if item in self.items_step_list:
+            self.items_step_list.remove(item)
+            is_deleted = True
+        if not is_deleted:
+            warnings.warn("Request to remove an un-existing TileItem")
+
+    def update_tile_height(self, tile_coords: tuple, new_height: float):
+        self.height_mat[tile_coords] = new_height
+        if self._day_costs:
+            self._day_costs.clear()
+
+    def update_water_source(self, tile_coords: tuple, new_water_source: float):
+        self.water_source_mat[tile_coords] = new_water_source
+
+    def update_absorbtion_coeff(self, tile_coords: tuple, new_absorbtion_coeff: float):
+        self.absorbtion_coeff_mat[tile_coords] = new_absorbtion_coeff
+
+    def update_vegetation_presence(self, tile_coords: tuple, presented: float):
+        """
+        :param tile_coords:
+        :param presented: float, 1.0 if any vegetation is presented on the tile and 0.0 otherwise
+        :return:
+        """
+        self.vegetation_presence_map[tile_coords] = presented
+        self._seed_sources = None

@@ -40,20 +40,17 @@ class Action:
         :param has_done_actions: must be True if the creature has done an action previously during same turn
         :return: bool: is last action?
         """
-        pass
+        raise NotImplementedError
 
 
 class Sleep(Action):
     ACTION_SPACE_SIZE = 1
     TYPE = "sleep"
 
-    def __init__(self, creature):
-        super().__init__(creature)
-
     def make_action(self, action_number, has_done_actions, **kwargs) -> bool:
         if has_done_actions:
             self.creature.consume_food(0.005, enable_heal=False)  # small penalty for making restricted action
-            return
+            return True  # do not let an agent retry forever without spending movement
         self.creature.consume_food(0.05, enable_heal=True)
         self.creature.movement_points = self.creature.MAX_MOVEMENT_POINTS
         return True
@@ -64,9 +61,6 @@ class Eat(Action):
 
     ACTION_SPACE_SIZE = 1
     TYPE = "eat"
-
-    def __init__(self, creature):
-        super().__init__(creature)
 
     def make_action(self, action_number, has_done_actions, **kwargs) -> bool:
 
@@ -88,9 +82,6 @@ class EatAround(Action):
     ACTION_SPACE_SIZE = 9
     TYPE = "eat_around"
     TILE_POS_ACTION_MAPPING = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1))
-
-    def __init__(self, creature):
-        super().__init__(creature)
 
     def make_action(self, action_number, has_done_actions, **kwargs) -> bool:
 
@@ -116,9 +107,6 @@ class Move(Action):
     TYPE = "move"
     TILE_POS_ACTION_MAPPING = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
-    def __init__(self, creature):
-        super().__init__(creature)
-
     def make_action(self, action_number, has_done_actions, **kwargs) -> bool:
         """
         The action must return True if that is the last action on its turn, for example if it sleeps.
@@ -128,10 +116,7 @@ class Move(Action):
         relative_tile_pos = self.TILE_POS_ACTION_MAPPING[action_number]
         if self.creature.verbose > 0:
             print(f"moving to {relative_tile_pos}")
-        # new_row = self.tile.in_map_position[0] + relative_tile_pos[0]
-        # new_col = self.tile.in_map_position[1] + relative_tile_pos[1]
         new_tile = self.creature.world.get_tile_by_index(self.creature.tile.in_map_position, relative_tile_pos)
-        # required_movement = self._get_movement_difficulty(new_tile)
         required_movement = self.creature.get_movement_difficulty(self.creature.tile, new_tile)
         if self.creature.movement_points < required_movement * 0.5:  # attempt to make illegal move
             self.creature.consume_food(0.01)  # small penalty
@@ -139,27 +124,28 @@ class Move(Action):
 
         other_creature = self.creature.world.get_creature_on_tile(new_tile)
         if other_creature is None:
-            self.creature.tile = new_tile  # don't use set_tile function here because it will update obs twice and do unnecessary rescale
+            self.creature.world.move_creature(self.creature, new_tile)
             self.creature.movement_points = max(0.0, self.creature.movement_points - required_movement)
             self.creature.consume_food(required_movement / 20.0)
-        else:
+        elif other_creature.CREATURE_ID == self.creature.CREATURE_ID:
+            capacity = other_creature.MAX_SPECIES_CNT - other_creature.species_cnt
+            if other_creature is self.creature or capacity <= 0:
+                self.creature.consume_food(0.005)
+                self.creature.movement_points -= 0.1
+                return False
 
-            if other_creature.CREATURE_ID == self.creature.CREATURE_ID:
-                if self.creature.species_cnt == self.creature.MAX_SPECIES_CNT or other_creature == self.creature.MAX_SPECIES_CNT:
-                    self.creature.consume_food(0.005)
-                    self.creature.movement_points -= 0.1
-                if self.creature.species_cnt + other_creature.species_cnt <= self.creature.MAX_SPECIES_CNT:  # creatures fully merge
-                    other_creature.species_cnt += self.creature.species_cnt
-                    self.creature.movement_points = 0.0  # to block any further action
-                    self.creature.world.remove_creature(self)
-                else:
-                    remaining_species = self.creature.species_cnt + other_creature.species_cnt - self.creature.MAX_SPECIES_CNT
-                    other_creature.species_cnt = self.creature.MAX_SPECIES_CNT
-                    self.creature.species_cnt = remaining_species
-                    self.creature.consume_food(0.05)
-                    self.creature.movement_points -= 0.5
-            else:
-                action_attack(self.creature, other_creature)  # attack already consumes food and movement
+            transferred = min(self.creature.species_cnt, capacity)
+            other_creature.species_cnt += transferred
+            self.creature.species_cnt -= transferred
+            if self.creature.species_cnt == 0:
+                # The source stack ends, but no individuals died.
+                self.creature.movement_points = 0.0
+                self.creature.world.remove_creature(self.creature)
+                return True
+            self.creature.consume_food(0.05)
+            self.creature.movement_points -= 0.5
+        else:
+            action_attack(self.creature, other_creature)
 
         return False
 
@@ -169,44 +155,32 @@ class Split(Action):
     TYPE = "split"
     TILE_POS_ACTION_MAPPING = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
-    def __init__(self, creature):
-        super().__init__(creature)
-
     def make_action(self, action_number, has_done_actions, **kwargs) -> bool:
         """ If tile is empty splits half of the creature on the new tile. Otherwise attacks ANY creature on the tile"""
 
         relative_tile_pos = self.TILE_POS_ACTION_MAPPING[action_number]
         new_tile = self.creature.world.get_tile_by_index(self.creature.tile.in_map_position, relative_tile_pos)
         other_creature = self.creature.world.get_creature_on_tile(new_tile)
-        # if self is other_creature:  # checking if the creature attacks itself
-        #     if self.verbose > 0:
-        #         print("suicide attempt (creature is trying to attack itself")
-        #     other_creature = None
-
         if other_creature is None:
+            self.creature.consume_food(0.05)
             if self.creature.species_cnt > 1:
-                self.creature.current_food -= 0.05  # subtracted from both creatures
                 self.creature.movement_points -= 1.0
 
                 new_creature = self.creature.__class__(self.creature._agent,
-                                                       self.creature.tile,
                                                        texture=self.creature.texture,
                                                        verbose=self.creature.verbose,
                                                        creature_to_copy=self.creature)
 
                 remaining_species_cnt = self.creature.species_cnt // 2
                 moved_species_cnt = self.creature.species_cnt - remaining_species_cnt
-                new_creature.set_tile(new_tile)
                 new_creature.species_cnt = moved_species_cnt
                 self.creature.species_cnt = remaining_species_cnt
-                new_creature_position = (self.creature.tile.in_map_position[0] + relative_tile_pos[0],
-                                         self.creature.tile.in_map_position[1] + relative_tile_pos[1])
-                self.creature.world.add_creature(new_creature, new_creature_position)
+                self.creature.world.add_creature(new_creature, new_tile.in_map_position)
             else:
-                self.creature.current_food -= 0.05
                 self.creature.movement_points -= 0.1
+        elif other_creature is self.creature:
+            return True
         else:
             action_attack(self.creature, other_creature)  # attack already consumes food and movement
 
         return False
-

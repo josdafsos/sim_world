@@ -11,7 +11,7 @@ no_fitness_termination         = True
 [DefaultGenome]
 num_inputs              = 42
 num_hidden              = 0
-num_outputs             = 1
+num_outputs             = 18
 initial_connection      = partial_direct 0.5
 feed_forward            = True
 compatibility_disjoint_coefficient    = 1.0
@@ -60,7 +60,7 @@ enabled_rate_to_true_add       = 0.0
 enabled_rate_to_false_add      = 0.0
 
 [DefaultSpeciesSet]
-compatibility_threshold = 3.0
+compatibility_threshold = 2.0
 
 [DefaultStagnation]
 species_fitness_func = max

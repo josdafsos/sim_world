@@ -1,18 +1,27 @@
-import random
-import pygame
+"""Plant life cycle and deterministic, batched daily growth."""
+
 import numpy as np
 
-from graphics import graphics
+
+def _scatter_python(draw, probability, tiles, land):
+    """Draw lazily because landing a seed may advance the same random stream."""
+    for tile in tiles:
+        if draw() < probability:
+            land(tile)
 
 
-# IDEA evolution of vegetation if a plant is put into certain conditions
-# i.e. grass can evolve into lili plant if submerged into water
+try:
+    from simulation._seed_trials import scatter as _scatter
+except ModuleNotFoundError:
+    _scatter = _scatter_python
 
 
 class Vegetation:
     """
     Base vegetation class, any vegetation class must inherit it.
     """
+    __slots__ = ("tile", "size", "count", "moisture_buffer_value", "texture")
+
     MAX_CNT: int = 1  # maximum number of certain vegetation_dict type per tile
     MAX_LENGTH: float = 1.0  # visual length of vegetation_dict as ration of tile width
     MIN_NEW_PLANT_SIZE: float = 0.05  # plant dies if its size below this value
@@ -45,39 +54,18 @@ class Vegetation:
             # and thus they must be initialized even on failure to make a new plant on a tile
             return
         self.tile = self_tile
-        # tuple of vegetation_dict visual properties, each entity [size, x_pos, y_pos], size in (0, 1) range
-        self.visual_vegetation_list: tuple[tuple[...]] = []
-        self._init_visual_vegetation()
         self.size = -1  # max 1, size of all plants of this class on this tile
         self.count = 0
 
-        # defining indexes of surrounding tiles to compute moisture
-        W, H = self.tile.world.map_size
-        tile_x, tile_y = self.tile.in_map_position
-        # right now only wrapped world is considered.
-        # To consider other topologies compliment row and col variable definition
-        row_indices = (np.arange(tile_x - self.MOISTURE_SEARCH_RADIUS, tile_x + self.MOISTURE_SEARCH_RADIUS + 1) % W)
-        col_indices = (np.arange(tile_y - self.MOISTURE_SEARCH_RADIUS, tile_y + self.MOISTURE_SEARCH_RADIUS + 1) % H)
-        # mat of tile indexes to compute surrounding moisture level
-        self.moisutre_tile_idx = np.ix_(row_indices, col_indices)
-        self.moisture_buffer_value: float = 0.0  # stores moisture value computed during previous step
-
-        # --- visual properties ---
-        if isinstance(texture, str):
-            self.texture = graphics.get_texture(texture)
-        else:
-            self.texture = texture  # a default drawing method will be used if exist
-        self.scaled_textures = []  # since there might be multiple plants the scaled textures is a list
-        self.on_rescale()
+        self.moisture_buffer_value = 0.0
+        self.texture = texture
 
         if must_be_planted:
             self.plant(self.tile)
 
-    def _init_visual_vegetation(self):
-        self.visual_vegetation_list = tuple((random.random() * 0.7 + 0.3,  # plant size, max 1
-                                             random.random(),  # X coordinate, as a proportion of tile width
-                                             random.random() * 0.9 + 0.05)  # Y coordinate, as a proportion of tile width
-                                            for _ in range(self.MAX_CNT))
+    @property
+    def rng(self):
+        return self.tile.world.rng
 
     def _evolve(self) -> None:
         """
@@ -103,20 +91,22 @@ class Vegetation:
         :param tile: Tile to plant a plant
         :param growing_power:
         """
-        tile.world.update_vegetation_presence(tile.in_map_position, 1.0)  # Marking vegetation presence on the global map
-
-        if self.TYPE not in tile.vegetation_dict:  # creating a new instance if it did not exist
-            if self._check_same_group_exist(tile):  # blocking growth of same vegetation group on the same tile
+        plants = tile.vegetation_dict
+        target = plants.get(self.TYPE)
+        if target is None:
+            if self._check_same_group_exist(tile):
                 return
-            tile.vegetation_dict[self.TYPE] = self.__class__(tile, texture=self.texture, must_be_planted=False)
-        if tile.vegetation_dict[self.TYPE].size < 0:
-            tile.vegetation_dict[self.TYPE].size = self.MIN_NEW_PLANT_SIZE + random.random() * 0.5
-        if growing_power < 0:  # growing randomly
-            new_plants_cnt = min(self.MAX_CNT - tile.vegetation_dict[self.TYPE].count, 1 + random.randint(1, self.MAX_CNT))
+            target = self.__class__(tile, texture=self.texture, must_be_planted=False)
+            plants[self.TYPE] = target
+            tile.world.update_vegetation_presence(tile.in_map_position, 1.0)
+        if target.size < 0:
+            target.size = self.MIN_NEW_PLANT_SIZE + self.rng.random() * 0.5
+        # A full target still consumes the original population draw.
+        if growing_power < 0:
+            added = 1 + self.rng.randint(1, self.MAX_CNT)
         else:
-            new_plants_cnt = min(self.MAX_CNT - tile.vegetation_dict[self.TYPE].count,
-                                 1 + int(random.random() * 0.1 * growing_power))
-        tile.vegetation_dict[self.TYPE].count += new_plants_cnt
+            added = 1 + int(self.rng.random() * 0.1 * growing_power)
+        target.count = min(self.MAX_CNT, target.count + added)
 
     def _delete_plant(self):
         """
@@ -130,62 +120,52 @@ class Vegetation:
     def clear_dead_plants(self):
         # removing plants with size less than minimal required for life
         if self.size < self.MIN_PLANT_SIZE:
-            self.count -= random.randint(1, 3)
+            self.count -= self.rng.randint(1, 3)
             if self.count > 0:
                 self.size = self.MIN_PLANT_SIZE
             else:
                 self._delete_plant()
 
     def _compute_plant_growth(self):
-        # TODO very time-consuming function, same for cactus growth function
         """
         Function to compute growth/decay of plant on a tile during simulation step.
         Can be redefined to obtain other plant growing behaviour.
         """
 
         tile_x, tile_y = self.tile.in_map_position
-        total_moisture = np.sum(self.tile.world.pad_moisture_level_mat[self.moisutre_tile_idx])
-        self.moisture_buffer_value = total_moisture
+        total_moisture = self.moisture_buffer_value
 
         if self.tile.world.water_relative_height[tile_x, tile_y] > 1e-4:  # plant is dying due to high water level
-            self.size *= 1 - 0.05 - random.random() * 0.2
-        elif total_moisture < self.MIN_MOISTURE_REQUIRED or random.random() < self.RANDOM_DECAY_PROBABILITY:
-            self.size *= 1 - 0.01 - random.random() * 0.05 - 0.01 * (1 - self.tile.nutrition)
+            self.size *= 1 - 0.05 - self.rng.random() * 0.2
+        elif total_moisture < self.MIN_MOISTURE_REQUIRED or self.rng.random() < self.RANDOM_DECAY_PROBABILITY:
+            self.size *= 1 - 0.01 - self.rng.random() * 0.05 - 0.01 * (1 - self.tile.nutrition)
         else:
-            self.size *= 1 + 0.01 + random.random() * 0.1 * self.tile.nutrition
+            self.size *= 1 + 0.01 + self.rng.random() * 0.1 * self.tile.nutrition
         self.size = min(self.size, 1)
 
-    def prepare_step_vegetation(self):
-
+    def prepare_step_vegetation(self, moisture=None):
+        if moisture is None:
+            # Individual updates and species with a custom search radius.
+            water = self.tile.world.moisture_level_mat
+            row, col = self.tile.in_map_position
+            radius = self.MOISTURE_SEARCH_RADIUS
+            offsets = np.arange(-radius, radius + 1)
+            index = np.ix_((row + offsets) % water.shape[0], (col + offsets) % water.shape[1])
+            moisture = np.sum(water[index])
+        self.moisture_buffer_value = moisture
         self._compute_plant_growth()
         self.clear_dead_plants()
 
     def step_vegetation(self):
         growth_power = self.size * self.count
-        surround_tiles = self.tile.surround_tiles_dict["012"]
-        # TODO too many random calls, the function can be optimized if amount of random calls is reduced
-        planting_probability = self.PLANTING_PROBABILITY_COEFF * growth_power / (self.MAX_CNT * len(surround_tiles))
-        for tile in surround_tiles:
-            if (planting_probability > random.random() and
-                    tile.world.water_relative_height[tile.in_map_position] < 1e-5):  # no planting in water, old: tile.water.relative_height < 1e-5
-                self.plant(tile)
-
+        tiles = self.tile.surround_tiles_dict["012"]
+        probability = float(self.PLANTING_PROBABILITY_COEFF * growth_power / (self.MAX_CNT * len(tiles)))
+        _scatter(self.rng.random, probability, tiles, self._land_seed)
         self._evolve()
 
-    def on_rescale(self):
-        """ This function is called if the width of Tile has changed"""
-        # NOTE: this function could somehow be moved to graphics
-        if not isinstance(self.texture, tuple) and self.tile.world is not None:
-            self.scaled_textures = []
-            width = self.tile.world.tile_width
-            for plant_idx in range(self.count):
-                plant = self.visual_vegetation_list[plant_idx]
-                scaled_size = width * self.MAX_LENGTH * plant[0] * self.size
-                self.scaled_textures.append(pygame.transform.scale(self.texture,
-                                                                   (scaled_size, scaled_size)))  # previously 0.5*...
-
-    def draw(self, screen, pos, width, height_scale, height_pos):
-        pass
+    def _land_seed(self, tile):
+        if tile.world.water_relative_height[tile.in_map_position] < 1e-5:
+            self.plant(tile)
 
 
 class Cactus(Vegetation):
@@ -223,20 +203,19 @@ class Cactus(Vegetation):
         """
 
         tile_x, tile_y = self.tile.in_map_position
-        total_moisture = np.sum(self.tile.world.pad_moisture_level_mat[self.moisutre_tile_idx])
-        self.moisture_buffer_value = total_moisture
+        total_moisture = self.moisture_buffer_value
 
         has_neighbour_cactus = self._has_neighbouring_cactus()  # neighbouring cactuses kill each other
 
         if self.tile.world.water_relative_height[tile_x, tile_y] > 1e-4:  # plant is dying due to high water level
-            self.size *= 1 - 0.05 - random.random() * 0.2
+            self.size *= 1 - 0.05 - self.rng.random() * 0.2
         elif (total_moisture > self.MAX_MOISTURE_REQUIRED or
-              random.random() < self.RANDOM_DECAY_PROBABILITY):
-            self.size *= 1 - 0.01 - random.random() * 0.05
+              self.rng.random() < self.RANDOM_DECAY_PROBABILITY):
+            self.size *= 1 - 0.01 - self.rng.random() * 0.05
         elif has_neighbour_cactus:
-            self.size *= 1 - 0.0005 - random.random() * 0.0005
+            self.size *= 1 - 0.0005 - self.rng.random() * 0.0005
         else:
-            self.size *= 1 + 0.001 + random.random() * 0.005
+            self.size *= 1 + 0.001 + self.rng.random() * 0.005
         self.size = min(self.size, 1)
 
     def plant(self, tile, growing_power=-1.0) -> None:
@@ -247,50 +226,9 @@ class Cactus(Vegetation):
             return
         super().plant(tile, growing_power)
 
-    def _init_visual_vegetation(self):
-        self.visual_vegetation_list = tuple((random.random() * 0.7 + 0.3,  # plant size, max 1
-                                             random.random() * 0.3,  # X coordinate, as a proportion of tile width
-                                             random.random() * 0.3 + 0.5)  # Y coordinate, as a proportion of tile width
-                                            for _ in range(self.MAX_CNT))
-
-    def on_rescale(self):
-        """ This function is called if the width of Tile has changed"""
-        # NOTE: this function could somehow be moved to graphics
-        if not isinstance(self.texture, tuple) and self.tile.world is not None:
-            self.scaled_textures = []
-            width = self.tile.world.tile_width
-            for plant_idx in range(self.count):
-                plant = self.visual_vegetation_list[plant_idx]
-                scaled_size = width * self.MAX_LENGTH * plant[0] * self.size
-                self.scaled_textures.append(pygame.transform.scale(self.texture,
-                                                                   (scaled_size/2, scaled_size)))  # previously 0.5*...
-
-    def draw(self, screen, pos, width, height_scale, height_pos):
-        x_min = height_pos[0]
-        y_min = height_pos[1]
-        if isinstance(self.texture, tuple):
-            for plant_idx in range(self.count):
-                if plant_idx >= len(self.visual_vegetation_list):
-                    print(f"Trying to draw non-existing cactus, total count {self.count},"
-                          f" visual vegetation length {len(self.visual_vegetation_list)}")
-                plant = self.visual_vegetation_list[plant_idx]
-                pygame.draw.line(screen, self.texture,
-                                 (x_min + plant[1] * width, y_min + plant[2] * width),
-                                 (x_min + plant[1] * width, y_min + plant[2] * width - width * self.MAX_LENGTH * plant[0] * self.size),
-                                 3)
-        else:
-            self.on_rescale()  # must be called all the time to update actual texture size. Can it be optimized?
-            for plant_idx in range(self.count):
-                plant = self.visual_vegetation_list[plant_idx]
-                self.tile.world.screen.blit(self.scaled_textures[plant_idx],
-                                   (x_min + plant[1] * width,
-                                    y_min + plant[2] * width - self.scaled_textures[plant_idx].get_rect().height))
-
-            # highlight cactus position:
-            # pygame.draw.circle(screen, (255, 0, 0), (x_min + width/2, y_min + width/2), 5)
-
 
 class Grass(Vegetation):
+    __slots__ = ()
     MAX_LENGTH = 0.3
     MAX_CNT = 10
     MASS = 10
@@ -308,27 +246,47 @@ class Grass(Vegetation):
         Grass can evolve into: cactus
         """
 
-        # checking catus evlotion. It can grow only in dry conditions and send
         if self.moisture_buffer_value < 1e-3 and self.tile.highest_content_type == 'sand':
-            if random.random() < 0.05:  # some percent chance to evolve into cactus
+            if self.rng.random() < 0.05:  # some percent chance to evolve into cactus
                 self._delete_plant()
                 Cactus(self.tile)
 
-    def draw(self, screen, pos, width, height_scale, height_pos):
-        x_min = height_pos[0]
-        y_min = height_pos[1]
-        if isinstance(self.texture, tuple):
-            for plant_idx in range(self.count):
-                plant = self.visual_vegetation_list[plant_idx]
-                pygame.draw.line(screen, self.texture,
-                                 (x_min + plant[1] * width, y_min + plant[2] * width),
-                                 (x_min + plant[1] * width, y_min + plant[2] * width - width * self.MAX_LENGTH * plant[0] * self.size),
-                                 3)
-        else:
-            if len(self.scaled_textures) != self.count:
-                self.on_rescale()
-            for plant_idx in range(self.count):
-                plant = self.visual_vegetation_list[plant_idx]
-                self.tile.world.screen.blit(self.scaled_textures[plant_idx],
-                                   (x_min + plant[1] * width, y_min + plant[2] * width))
 
+def prepare_growth(world):
+    """Gather wrapped windows and retain surviving seed sources in row-major order."""
+    active = np.flatnonzero(world.vegetation_presence_map)
+    sources = []
+    if not active.size:
+        return sources
+    radius = Vegetation.MOISTURE_SEARCH_RADIUS
+    width = 2 * radius + 1
+    water = np.pad(world.moisture_level_mat, radius, mode="wrap")
+    windows = np.lib.stride_tricks.sliding_window_view(water, (width, width))
+    # Limit temporary storage to about 800 KiB for 5x5 neighborhoods.
+    for start in range(0, active.size, 4096):
+        indices = active[start:start + 4096]
+        rows, cols = np.divmod(indices, world.map_size[1])
+        values = windows[rows, cols].reshape(indices.size, width * width)
+        sums = np.sum(values, axis=1)
+        for index, total in zip(indices.tolist(), sums):
+            plants = world.flat_tiles[index].vegetation_dict
+            # Clearing dead plants can change this dictionary during growth.
+            for plant in tuple(plants.values()):
+                if plant.TYPE in plants:
+                    plant.prepare_step_vegetation(total if plant.MOISTURE_SEARCH_RADIUS == radius else None)
+                    if plants.get(plant.TYPE) is plant:
+                        sources.append(plant)
+    return sources
+
+
+def spread_seeds(world, sources=None):
+    """Only tiles populated at the start of this phase can spread today."""
+    if sources is not None:
+        for plant in sources:
+            plant.step_vegetation()
+        return
+    # Standalone spread or an item changed the plant population after growth.
+    for index in np.flatnonzero(world.vegetation_presence_map).tolist():
+        plants = world.flat_tiles[index].vegetation_dict
+        for plant in tuple(plants.values()):
+            plant.step_vegetation()

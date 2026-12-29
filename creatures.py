@@ -1,20 +1,65 @@
-import random
-import warnings
+"""Built-in animal species and their shared observation layout."""
 
-import pygame
 import numpy as np
 
-import world_properties
-from base_creatures import Creature
-import base_creatures
-from creature_actions import *
 import vegetation
+import world_properties
+from base_creatures import Creature, get_movement_difficulty_walk_swim
+from creature_actions import Eat, EatAround, Move, Sleep, Split
 
 
-class Cow(Creature):
-    # For observations, instead of giving edible or not, provide the plant type (how to deal with a list?). And probably
-    # plant group also. That is more challenging, but animals could learn to distinguish various vegetation types
+class Animal(Creature):
+    get_movement_difficulty = staticmethod(get_movement_difficulty_walk_swim)
 
+    def has_food(self, tile):
+        raise NotImplementedError
+
+    def _movement_frame(self, tiles):
+        # Six self features, then food, movement, occupant ID and count per tile.
+        # Only the movement column is stable between actions.
+        cost = self.get_movement_difficulty
+        # A custom movement rule may also depend on food or other animals.
+        cache = self.world.movement_cache if cost is get_movement_difficulty_walk_swim else None
+        key = (self.tile, self.VISION_DISTANCE, cost)
+        frame = cache.get(key) if cache is not None else None
+        if frame is None:
+            world = self.world
+            if (world.movement_frame is not None and self.VISION_DISTANCE == 1
+                    and cost is get_movement_difficulty_walk_swim):
+                frame = world.movement_frame(world.height_mat, world.water_relative_height,
+                                             world.moisture_level_mat, self.tile.in_map_position,
+                                             self.tile.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3)
+            else:
+                frame = np.zeros(6 + 4 * len(tiles))
+                for index, target in zip(range(7, len(frame), 4), tiles):
+                    frame[index] = cost(self.tile, target)
+            if cache is None:
+                return frame
+            cache[key] = frame
+        # Both replay and frame stacking can retain observations indefinitely.
+        return frame.copy()
+
+    def get_current_obs(self):
+        tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
+        obs = self._movement_frame(tiles)
+        obs[:6] = (self.CREATURE_NORMALIZED_ID, self.current_hp / self.MAX_HP,
+                   self.current_food / self.MAX_FOOD_SUPPLY,
+                   self.movement_points / self.MAX_MOVEMENT_POINTS,
+                   self.species_cnt / self.MAX_SPECIES_CNT, self.species_cnt_change)
+
+        lookup = self.world.get_creature_on_tile
+        food = self.has_food
+        for index, tile in zip(range(6, len(obs), 4), tiles):
+            if food(tile):
+                obs[index] = 1.0
+            other = lookup(tile)
+            if other is not None:
+                obs[index + 2] = other.CREATURE_NORMALIZED_ID
+                obs[index + 3] = other.species_cnt / other.MAX_SPECIES_CNT
+        return obs
+
+
+class Cow(Animal):
     TYPE = "cow"
     MAX_HP = 10.0
     MAX_MOVEMENT_POINTS = 10.0
@@ -39,7 +84,7 @@ class Cow(Creature):
 
     def __init__(self, agent,
                  self_tile=None,
-                 texture: str | tuple[int, int, int] = "cow_t.png",  #(255, 50, 50),
+                 texture: str | tuple[int, int, int] = "cow_t.png",
                  verbose: int = 0,
                  creature_to_copy=None):
 
@@ -49,49 +94,14 @@ class Cow(Creature):
                          verbose,
                          creature_to_copy)
 
-        # setting walking mode of an amphibious animal
-        self.get_movement_difficulty = base_creatures.get_movement_difficulty_walk_swim
-
-    def get_current_obs(self):
-        # first set of own states, next state of the tiles in vision range
-        # all data is normalized to [-1, 1] range
-        obs = [
-            self.CREATURE_NORMALIZED_ID,  # will be useful when meeting other creatures
-            self.current_hp / self.MAX_HP,
-            self.current_food / self.MAX_FOOD_SUPPLY,
-            self.movement_points / self.MAX_MOVEMENT_POINTS,
-            self.species_cnt / self.MAX_SPECIES_CNT,
-            self.species_cnt_change,
-        ]
-        nearby_tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
-        for tile in nearby_tiles:
-            has_vegetation, _ = tile.has_vegetation_group(self.CONSUMABLE_FOOD_TYPES)
-            creature = self.world.get_creature_on_tile(tile)
-            if creature is None:
-                creature_id = 0
-                creature_cnt = 0
-            else:
-                creature_id = creature.CREATURE_NORMALIZED_ID
-                creature_cnt = creature.species_cnt / creature.MAX_SPECIES_CNT
-
-            sub_obs = [
-                int(has_vegetation),
-                self.get_movement_difficulty(self.tile, tile),
-                creature_id,  # Other creature id if it is presented at the tile
-                creature_cnt,  # Other creature count if it is presented at the tile
-            ]
-            obs.extend(sub_obs)
-
-        self._obs_metadata_dict = {
-            "species_cnt_change": self.species_cnt_change,
-            "species_cnt": self.species_cnt,
-        }
-
-        obs = np.array(obs)
-        return obs
+    def has_food(self, tile):
+        for plant in tile.vegetation_dict.values():
+            if plant.GROUP in self.CONSUMABLE_FOOD_TYPES:
+                return True
+        return False
 
 
-class Wolf(Creature):
+class Wolf(Animal):
     TYPE = "wolf"
     MAX_HP: float = 10.0
     MAX_MOVEMENT_POINTS: float = 12.0
@@ -114,7 +124,7 @@ class Wolf(Creature):
 
     def __init__(self, agent,
                  self_tile=None,
-                 texture: str | tuple[int, int, int] = "wolf_t.png",  #(255, 50, 50),
+                 texture: str | tuple[int, int, int] = "wolf_t.png",
                  verbose: int = 0,
                  creature_to_copy=None):
 
@@ -124,38 +134,5 @@ class Wolf(Creature):
                          verbose,
                          creature_to_copy)
 
-        # setting walking mode of an amphibious animal
-        self.get_movement_difficulty = base_creatures.get_movement_difficulty_walk_swim
-
-    def get_current_obs(self):
-        # first set of own states, next state of the tiles in vision range
-        # all data is normalized to [-1, 1] range
-        obs = [
-            self.CREATURE_NORMALIZED_ID,  # will be useful when meeting other creatures
-            self.current_hp / self.MAX_HP,
-            self.current_food / self.MAX_FOOD_SUPPLY,
-            self.movement_points / self.MAX_MOVEMENT_POINTS,
-            self.species_cnt / self.MAX_SPECIES_CNT,
-            self.species_cnt_change,
-        ]
-        nearby_tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
-        for tile in nearby_tiles:
-            has_food = tile.has_meat()
-            creature = self.world.get_creature_on_tile(tile)
-            if creature is None:
-                creature_id = 0
-                creature_cnt = 0
-            else:
-                creature_id = creature.CREATURE_NORMALIZED_ID
-                creature_cnt = creature.species_cnt / creature.MAX_SPECIES_CNT
-            sub_obs = [
-                int(has_food),
-                self.get_movement_difficulty(self.tile, tile),
-                creature_id,  # Other creature id if it is presented at the tile
-                creature_cnt,  # Other creature count if it is presented at the tile
-            ]
-            obs.extend(sub_obs)
-
-        obs = np.array(obs)
-        return obs
-
+    def has_food(self, tile):
+        return tile.has_meat()

@@ -1,8 +1,4 @@
-"""
-
-This module contains base classes for agents implementation.
-
-"""
+"""Stable Baselines DQN adapter for the simulation's manual rollout loop."""
 
 import os
 import random
@@ -15,24 +11,8 @@ import gymnasium as gym
 import torch
 
 import utils
-
-
-class Agent:
-    """
-    Base class of any agent. Must be inherited by any agent implementation.
-    Any agent must implement own predict function. Implementation of learn function is optional.
-    """
-    def predict(self, obs) -> int | tuple[tuple[int, int], int]:
-        """
-        Predicts action based on observation,
-        action is in format: (tile relative number {(-1, -1), (1,0), (-1,1), etc.}, action number)
-        or action in format action index, which mapped to the correct tile-action_type format by a creature itself
-        """
-        pass
-
-    def learn(self, old_obs, new_obs, action, metadata) -> None:
-        """ Implements learning of an _agent. Unnecessary to implement if _agent does not learn. """
-        pass
+from agents.core import Agent, EvolBaseClass, MemoryFrameStack, Observable
+from agents.rewards import DEFAULT_REWARD_WINDOW, RewardLog
 
 
 class EmptyEnvironment(gym.Env):
@@ -45,82 +25,20 @@ class EmptyEnvironment(gym.Env):
         self.observation_space = gym.spaces.Box(low=-np.inf, high=np.inf, shape=obs_shape, dtype=np.float32)
         self.action_space = gym.spaces.Discrete(n_actions)
 
-    def reset(self):
-        # Return dummy observation
-        return np.zeros(self.observation_space.shape, dtype=np.float32)
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        return np.zeros(self.observation_space.shape, dtype=np.float32), {}
 
     def step(self, action):
-        # Return dummy transition
         obs = np.zeros(self.observation_space.shape, dtype=np.float32)
-        reward = 0.0
-        done = True
-        info = {}
-        return obs, reward, done, info
-
-
-class MemoryFrameStack:
-    """
-        Class implements stack of observation frames. Any class to inherit it must contain
-        observation_space attribute. Note: value of observation_space attribute will be modified.
-    """
-
-    def __init__(self, memory_frame_stack_length: int, *args, **kwargs):
-        """
-        :param memory_frame_stack_length: {positive integer}, if more than 1, requires several observation frames
-        to stack together
-        :param args:
-        :param kwargs:
-        """
-
-        # super().__init__(*args, **kwargs)
-        assert not hasattr(self, 'observation_space'), "MemoryFrameStack class must be initializaed before observation space attribute"
-
-        if memory_frame_stack_length < 1:
-            raise ValueError("memory_frame_stack_length must be positive")
-        else:
-            self._memory_frame_stack_length = memory_frame_stack_length
-
-    def get_memory_frame_stack_length(self):
-        return self._memory_frame_stack_length
-
-
-class Observable:
-    """
-        Class to implement observation space.
-        Must be inherited by any agent that intended to have an observation space.
-        The class must be inherited after all observation space modifying classes.
-    """
-
-    def __init__(self,
-                 observation_space: int | None = None,
-                 creature_cls_or_operation_space=None,
-                 *args, **kwargs):
-        """
-        :param observation_space default None, use this argument to set observation set manually
-        :param creature_cls_or_operation_space default None, if value is given observation and action spaces are automatically parsed
-        if both parameters are not None, then creature_cls_or_operation_space is used
-        """
-
-        if creature_cls_or_operation_space is not None:
-            if isinstance(creature_cls_or_operation_space, tuple):
-                self.observation_space, self.action_space = creature_cls_or_operation_space
-            else:
-                self.observation_space, self.action_space = creature_cls_or_operation_space.get_observation_action_spaces()
-        elif observation_space is not None:
-            self.observation_space = np.array(observation_space)
-        else:
-            raise "Observable class cannot be initialized with both observation_space and creature_cls_or_operation_space set to None"
-
-        if isinstance(self, MemoryFrameStack):
-            assert hasattr(self, '_memory_frame_stack_length'), "MemoryFrameStack must be inherited before any class containing Observable"
-            self.observation_space = self.observation_space * self._memory_frame_stack_length
+        return obs, 0.0, True, False, {}
 
 
 class DQNBaseClass(Agent, Observable):
     """ Base class for all DQN agents """
 
     AGENT_NAME = "DQNBaseClass"
-    AGENT_SAVING_FREQUENCY = 1_000_000
+    AGENT_SAVING_FREQUENCY = 100_000
 
     def __init__(self, agent_version,
                  verbose: int,
@@ -131,6 +49,7 @@ class DQNBaseClass(Agent, Observable):
                  gradient_steps: int = 1,
                  policy_kwargs: dict = None,
                  learning_enabled: bool = True,
+                 reward_window: int = DEFAULT_REWARD_WINDOW,
                  *args,
                  **kwargs
                  ):
@@ -146,14 +65,12 @@ class DQNBaseClass(Agent, Observable):
         :param epsilon: float [0, 1] probability of taking a random action instead of using agent's predict function
         tuple(initial epsilon value, final epsilon value, step to reach final value),
         epsilon will be linearly reduced until it reaches the final value at which it will be kept.
-        :param gradient_steps: {-1, positive integer} number of gradient steps for training the agent, -1 for max steps
+        :param gradient_steps: positive number of updates, or -1 for one per collected transition
         :param policy_kwargs: dictionary to define neural network topology. If None, default topology is used
         :param memory_frame_stack_length: {positive integer} number of observation frames stacked together
         :param learning_enabled - default True. Allows agent to learn. Set to False to disable learning and
         decrease computation time
         """
-
-        # super().__init__(*args, **kwargs)
 
         self.model = None
         self.learning_rate: float = learning_rate  # for the model
@@ -176,7 +93,11 @@ class DQNBaseClass(Agent, Observable):
             self.final_epsilon = epsilon[1]
             self.max_epsilon_steps = epsilon[2]
 
-        self.gradient_steps: int = gradient_steps  # for NN training, can be re-defined in child class
+        # SB3 normally expands -1 during rollout collection. Each call to learn()
+        # collects exactly one transition and calls train() directly.
+        self.gradient_steps = 1 if gradient_steps == -1 else gradient_steps
+        if self.gradient_steps < 1:
+            raise ValueError("gradient_steps must be positive or -1")
         self._saving_counter: int = 0  # counter to save model after a certain number of learning steps
 
         self.model_path = os.path.join(utils.agents_folder, self.AGENT_NAME, agent_version)  # path to the model
@@ -190,22 +111,27 @@ class DQNBaseClass(Agent, Observable):
             )
         else:
             self._policy_kwargs = policy_kwargs
-        print(Path(self.model_path + ".zip"))
         if Path(self.model_path + ".zip").exists():
             self._load_model()
         else:
             self._get_new_model()
 
-        self.model._logger = logger.configure(None)  # we don't need any logger, but without the configuration model crashes
+        self.model.set_logger(logger.Logger(None, []))
+        self.reward_log = None
+        if learning_enabled:
+            self.reward_log = RewardLog(
+                self.model_path + "_rewards.csv", reward_window, steps=self.model.num_timesteps,
+                state=getattr(self.model, "reward_log_state", None),
+            )
 
     def _load_model(self):
         if self.verbose > 0:
             print("loading DQN model: ", self.model_path)
         custom_objects = {'learning_rate': self.learning_rate}
-        self.model = DQN.load(self.model_path, custom_objects=custom_objects)  # vec_env,
-        # self.model.set_env(vec_env)
-        # self.model = DQN.load(os.path.join('sb_neural_networks', 'dqn', model_name), vec_env, custom_objects=custom_objects)
-        # self.model.set_env(vec_env)
+        self.model = DQN.load(self.model_path, custom_objects=custom_objects)
+        # Old checkpoints counted empty train(-1) calls as negative updates.
+        self.model._n_updates = max(0, self.model._n_updates)
+        self.model.gradient_steps = self.gradient_steps
 
     def _get_new_model(self):
         env = EmptyEnvironment(obs_shape=self.observation_space, n_actions=self.action_space)
@@ -216,9 +142,9 @@ class DQNBaseClass(Agent, Observable):
                          exploration_fraction=0.3,
                          exploration_initial_eps=0.07,
                          exploration_final_eps=0.07,
-                         gradient_steps=self.gradient_steps,  # -1,  # suggested by Ming, default 1
+                         gradient_steps=self.gradient_steps,
                          batch_size=self.batch_size,
-                         verbose=1, )
+                         verbose=self.verbose)
 
         if self.verbose > 0:
             print("New model was generated for ", self.AGENT_NAME)
@@ -236,6 +162,9 @@ class DQNBaseClass(Agent, Observable):
             print("saving model, " + self.AGENT_NAME + " ", datetime.now(),
                   ". Average reward for saving iteration: ", average_reward,
                   " Epsilon: ", self.epsilon)
+        Path(self.model_path).parent.mkdir(parents=True, exist_ok=True)
+        if self.reward_log is not None:
+            self.model.reward_log_state = self.reward_log.state()
         self.model.save(self.model_path)
 
     def _train_network(self):
@@ -248,13 +177,13 @@ class DQNBaseClass(Agent, Observable):
                 self._save_model()
                 self._saving_counter = 0
 
-    def _compute_reward(self, old_obs, new_obs, action, metadata: dict = {}) -> float:
+    def _compute_reward(self, old_obs, new_obs, action, metadata=None) -> float:
         """ Computes a reward for a given state"""
-        pass
+        raise NotImplementedError
 
-    def _get_is_done(self, new_obs, metadata: dict = {}) -> bool:
+    def _get_is_done(self, new_obs, metadata=None) -> bool:
         """ Returns True if an episode is finished for the _agent. Returns False otherwise """
-        pass
+        raise NotImplementedError
 
     def predict(self, obs) -> int:
         if random.random() < self.epsilon:
@@ -271,9 +200,9 @@ class DQNBaseClass(Agent, Observable):
                 self.max_epsilon_steps = None
 
         self._steps_done += 1
-        return action_idx
+        return int(action_idx)
 
-    def learn(self, old_obs, new_obs, action, metadata: dict = {}):
+    def learn(self, old_obs, new_obs, action, metadata=None):
         if not self.learning_enabled:
             return
 
@@ -283,48 +212,9 @@ class DQNBaseClass(Agent, Observable):
         self.sum_steps += 1
 
         done = self._get_is_done(new_obs, metadata)
-        info = [{}]  # info must be a list of dicts
-
-        action_idx = action   # self._action_to_idx(action)
-        self.model.replay_buffer.add(old_obs, new_obs, action_idx, reward, done, info)
+        self.model.replay_buffer.add(old_obs, new_obs, action, reward, done, [{}])
+        # The manual rollout also owns the SB3 clock and target-network update.
+        self.model.num_timesteps += 1
+        self.reward_log.add(reward)
+        self.model._on_step()
         self._train_network()
-
-
-class EvolBaseClass(Agent, Observable):
-    """ Base class for all Evolutionary agents """
-
-    AGENT_NAME = "NEATBaseClass"
-    AGENT_SAVING_FREQUENCY = 1_000_000
-
-    def __init__(self,
-                 creature_cls_or_operation_space,
-                 learning_enabled: bool = True,
-                 *args, **kwargs):
-        """
-        :param creature_cls_or_operation_space: class of a creature to be controlled by the agent. Use to automatically get
-        observation and action spaces. Alternatively, tuple[int, int] can be given with manually set
-        [observation space, action space] values
-        :param learning_enabled - default True. Allows agent to learn. Set to False to disable learning and
-        decrease computation time
-        """
-        Observable.__init__(self, creature_cls_or_operation_space=creature_cls_or_operation_space)
-        self.learning_enabled: bool = learning_enabled
-        self.sum_reward: int = 0
-        self.sum_steps: int = 0
-
-    def _compute_reward(self, old_obs, new_obs, action, metadata: dict = None) -> float:
-        """ Computes a reward for a given state"""
-        if metadata is None:
-            metadata = {}
-        pass
-
-    def learn(self, old_obs, new_obs, action, metadata: dict = None):
-        if not self.learning_enabled:
-            return
-        if metadata is None:
-            metadata = {}
-
-        reward = self._compute_reward(old_obs, new_obs, action, metadata)
-
-        self.sum_reward += reward
-        self.sum_steps += 1

@@ -1,13 +1,13 @@
-import warnings
-import random
+"""Items attached to a tile and optionally updated by the daily scheduler."""
 
-from creatures import Creature
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from world_properties import WorldProperties
 
-"""
-Module to implement items belonging to tiles, such as fire, water wells, and other 
-entities and events that have a strict belonging to a particular tile. 
-"""
+if TYPE_CHECKING:
+    from base_creatures import Creature
 
 
 class TileItem:
@@ -40,11 +40,6 @@ class TileItem:
         """
         pass
 
-    def draw(self, screen, pos) -> None:
-        """
-        This function is called on each world rendering step
-        """
-
 
 class DeadBody(TileItem):
     HAS_STEP = True  # dead bodies are erase on each step
@@ -52,18 +47,13 @@ class DeadBody(TileItem):
 
     def __init__(self, tile, bodies_cnt: int, creature: Creature):
         super().__init__(tile=tile)
-        self.dead_cnt: int = bodies_cnt  # number of dead bodies on the tile
-        self.dead_creature: Creature = creature  # temporary variable, will be used for drawing mostly
+        self.dead_cnt = bodies_cnt
+        # A body needs no policy, action objects or observation history.
+        self.species = creature.TYPE
 
     def add_dead_creature(self, bodies_cnt: int, creature: Creature):
-        """
-        Adds a new dead body to the tile, that will be considered as meet
-        :param bodies_cnt: number of new bodies
-        :param creature: Creature to be used for drawing dead body
-        :return:
-        """
         self.dead_cnt += bodies_cnt
-        self.dead_creature = creature
+        self.species = creature.TYPE
 
     def erase_dead_creature(self, bodies_cnt: int):
         """
@@ -76,11 +66,6 @@ class DeadBody(TileItem):
             self.tile.delete_item(self)
 
     def step(self) -> None:
-        if random.random() < WorldProperties.body_disappear_chance:
-            bodies_to_erase = random.randint(1, self.dead_cnt // 2 + 1)  # if only one body is deleted the process takes too much time
+        if self.tile.world.rng.random() < WorldProperties.body_disappear_chance:
+            bodies_to_erase = self.tile.world.rng.randint(1, self.dead_cnt // 2 + 1)  # if only one body is deleted the process takes too much time
             self.erase_dead_creature(bodies_to_erase)  # one body is erased at a time
-
-    def draw(self, screen, pos) -> None:
-        self.dead_creature.draw(screen, pos)
-
-
