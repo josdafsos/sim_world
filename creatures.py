@@ -86,7 +86,8 @@ class Cow(Animal):
                  self_tile=None,
                  texture: str | tuple[int, int, int] = "cow_t.png",
                  verbose: int = 0,
-                 creature_to_copy=None):
+                 creature_to_copy=None,
+                 *args, **kwargs):
 
         super().__init__(agent,
                          self_tile,
@@ -126,7 +127,8 @@ class Wolf(Animal):
                  self_tile=None,
                  texture: str | tuple[int, int, int] = "wolf_t.png",
                  verbose: int = 0,
-                 creature_to_copy=None):
+                 creature_to_copy=None,
+                 *args, **kwargs):
 
         super().__init__(agent,
                          self_tile,
