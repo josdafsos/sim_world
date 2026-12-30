@@ -10,6 +10,7 @@ import numpy as np
 
 from terrain import Terrain
 from vegetation import Cactus, Grass
+from .paths import new_result
 
 
 SIZES = (100, 50, 30)
@@ -33,7 +34,7 @@ def tiles(world):
 
 def export_maps(directory):
     """Write a new fixture set. Refuse to replace an existing directory."""
-    directory.mkdir()
+    directory.mkdir(parents=True)
     manifest = {}
     for size in SIZES:
         seed = 1200 + size
@@ -107,5 +108,5 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path, help="New directory for a separate fixture set")
+    parser.add_argument("directory", type=new_result, help="New fixture directory (default parent: benchmarks/results/)")
     export_maps(parser.parse_args().directory)

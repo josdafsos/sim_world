@@ -14,11 +14,12 @@ import vegetation
 from creatures import Cow
 from simulation.world import DEFAULT_JIT
 from .maps import read_map
+from .paths import add_json_argument, write_result
 from .simulation import DEFAULT_DAYS, advance, cases, outcome, run_sample, scenario
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE = Path(__file__).with_name("seed_spread_timing.json")
+REFERENCE = Path(__file__).with_name("baseline.json")
 
 
 def phase_trial(world, days):
@@ -101,10 +102,10 @@ def profile_case(size, with_cows, days, repeats, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=3, help="Phase trials per case")
-    parser.add_argument("--json", type=Path, help="Save full results to a new file")
+    add_json_argument(parser)
     args = parser.parse_args()
-    if args.repeats < 1 or (args.json and args.json.exists()):
-        parser.error("Use a positive repeat count and a new output file")
+    if args.repeats < 1:
+        parser.error("Use a positive repeat count")
     reference = json.loads(REFERENCE.read_text(encoding="utf-8"))
     if reference["days"] != DEFAULT_DAYS:
         parser.error("Reference and profiling duration differ")
@@ -129,9 +130,7 @@ def main():
             print(f'  {row["self_ms"]:8.1f} ms self  {row["calls"]:8,} calls  '
                   f'{row["function"]} ({row["location"]})', flush=True)
     if args.json:
-        with args.json.open("x", encoding="utf-8") as file:
-            json.dump(report, file, indent=2)
-            file.write("\n")
+        write_result(args.json, report)
 
 
 if __name__ == "__main__":

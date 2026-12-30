@@ -19,7 +19,7 @@ The last column isolates the additional reduction in total time from JIT.
 | 50×50 | 12.42 → 7.40 → 6.32 | 15.05 → 10.06 → 8.99 | 22.16 → 17.13 → 16.14 | 5.8% |
 | 100×100 | 12.58 → 8.20 → 6.38 | 15.23 → 11.21 → 9.20 | 49.14 → 46.75 → 42.84 | 8.4% |
 
-The [comparison data](observation_comparison.json) contain three trials per
+The comparison used three trials per
 implementation per map. Each trial used a fresh process, native seed spreading,
 a separate two-day warm-up and 60 measured days. Each round rotated the starting
 implementation. The medians above are computed independently for each metric.
@@ -57,7 +57,7 @@ occupants and animal state are filled into an independent frame every time.
 
 ## What to optimize next
 
-The [separate phase and function profile](observation_profile.json) uses the
+The separate phase and function profile uses the
 warmed JIT path and native seed spreading. Each row shows the share of the
 median trial by total duration. Other includes decisions, actions, monitoring
 and timer overhead. Rounding can affect the totals. All 24 measured passes

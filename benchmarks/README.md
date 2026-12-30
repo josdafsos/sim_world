@@ -3,6 +3,18 @@
 Run from the repository root with the project environment active. In PowerShell
 you can substitute `.\env\Scripts\python.exe` for `python`.
 
+## Saving results
+
+The commands print results to the console. With `--json after.json`, the file
+goes to `benchmarks/results/after.json`. Git ignores this directory. The tools
+create it on demand and refuse to overwrite existing files.
+
+Bare names passed to `--record`, `--baseline`, `--compare` and the map exporter
+also use `benchmarks/results/`. Use an explicit path such as `./after.json`
+to read an older file in the working directory. Keep the two reference files
+(`baseline.json` and `work_baseline.json`), frozen maps and written reports
+under version control. Raw measurements are local to each machine.
+
 ## Hardware-independent regression test
 
 ```sh
@@ -19,23 +31,27 @@ has its own budget so fewer calls in one area cannot hide extra work elsewhere.
 
 | JSON counters | What they count |
 | --- | --- |
-| `mask_scans`, `mask_cells` | Calls to NumPy `flatnonzero` or `argwhere` and input cells scanned for vegetation and erosion |
+| `mask_scans`, `mask_cells` | Full-grid vegetation and erosion scans (NumPy or compiled) and cells examined |
 | `water_pads`, `water_pad_cells` | Terrain `pad` calls and input cells used for wrapped water flow |
-| `plant_sums`, `plant_sum_cells` | NumPy sums in plant code and input values, currently 25 moisture values per sum |
+| `plant_sums`, `plant_sum_cells` | Moisture reduction batches (NumPy or compiled) and input values, currently 25 per plant |
 | `plant_random_draws` | Direct calls to `random.random()` in plant code, including seed spread |
 | `observations`, `movement_costs` | Cow observation builds and movement difficulty calculations, including nine per compiled neighborhood |
 | `tile_lookups`, `stack_probes` | Occupancy queries and entries actually visited in the creature list during those queries |
 
 Compiled water flow reads wrapped neighbors directly, eliminating both daily
-water pads. The mask counters still include erosion. The moisture lookup for
-vegetation stores wrapped indices only and reads current water values on every
-update.
+water pads. The mask counters still include erosion. The compiled growth
+planner reads live water using wrapped indices for each axis. The benchmark
+counts the same 25 samples per plant even when no temporary window is created.
 
-Seed spreading reuses the list of plants that survived growth. The saved
-scenarios scan three full masks per day, down from four. That saves 600,000
-cell checks over 60 days on the 100×100 map. The optional [native loop](../README.md#accelerate-seed-spreading)
+Seed spreading reuses the occupied indices after removing dead plants.
+Compiled erosion detection reduces the daily full-grid scans from three to
+two. That saves 600,000 additional cell checks over 60 days on the 100×100
+map. Filtering the occupied slots does not require another full-grid scan.
+The optional [native loop](../README.md#accelerate-seed-spreading)
 preserves the draw count, including draws inside planting callbacks. Its
-interpreter overhead reduction shows up in local timings.
+interpreter overhead reduction shows up in local timings. Counting draws
+uses the buffered growth path. The timing benchmark and training profiler
+exercise the direct seeded generator.
 
 The original 100×100 random case examined 12,919,713 stacks across 276,447
 lookups. The tile index handles occupancy with zero list scans. Recording
@@ -86,6 +102,15 @@ them. Use `--baseline candidate.json` to check against that file.
 
 ## Finding bottlenecks
 
+The [latest comparison](native_batches.md) covers erosion detection, indexed
+seed trials and direct random sampling inside compiled growth batches.
+
+The [previous comparison](fused_growth.md) measures moisture sampling in the growth
+planner, faster grass planting and observation reuse during NEAT training.
+
+The [growth and seed trial results](vegetation_draws.md) cover reusable buffers,
+batched population losses and replay of the same seeded training decisions.
+
 The [plant array comparison](plant_arrays.md) measures array-backed growth
 and seed spreading on four NEAT genomes and all six preserved workloads.
 
@@ -120,7 +145,7 @@ The standard cow reads group membership and the current occupant directly.
 This removes 259,578 calls to the food predicate on the 30×30 run. Each
 occupant read still counts as a tile lookup in the work benchmark.
 
-The [paired measurements](live_observations.json) use four 60-day random-cow
+The paired measurements used four 60-day random-cow
 trials per version and map with a separate two-day warm-up. The starting
 version alternates each round. Each value below is the median milliseconds
 per simulated day, before → after. Both versions use JIT and native seed spread.
@@ -134,7 +159,7 @@ per simulated day, before → after. Both versions use JIT and native seed sprea
 These are local measurements with a random policy. Total times also include
 variation in daily update costs. All trials matched the saved workloads and
 final states. A separate pass verified the observation byte streams and
-final random states against the [saved digests](observation_comparison.json).
+final random states against the digests from the [previous comparison](observation_profile.md).
 
 ### Running the profiler
 
@@ -145,7 +170,7 @@ python -m benchmarks.profile_simulation --json profile.json
 The [profiler](profile_simulation.py) runs each 60-day scenario three times
 with phase timers and once separately with `cProfile`. It checks every pass
 against the exact map, transition counts, population and final state in the
-[seed spreading run](seed_spread_timing.json). The [saved profile](observation_profile.json)
+[timing baseline](baseline.json). The [observation profile](observation_profile.md)
 uses [JIT movement](../README.md#jit-for-training-workers) and
 [native seed spreading](../README.md#accelerate-seed-spreading).
 
@@ -173,14 +198,15 @@ python -m benchmarks.simulation --compare benchmarks/baseline.json --json timing
 The timing benchmark uses a separate two-day warm-up, then runs the same
 60 days three times per case. For a quick check, use `--days 2 --repeats 1`.
 The [timing baseline](baseline.json) uses an exact final state fingerprint.
-The [post-refactor run](refactor_timing.json) contains the three trials on
+The post-refactor run included three trials on
 each of the same six workloads. Every exact fingerprint and action count
 matched the original. These timings describe one machine and are excluded
 from the operation budgets.
 
-The [seed spreading run](seed_spread_timing.json) used the compiled extension.
-Compare against `refactor_timing.json` to isolate the changes made since the
-architecture refactor. The daily phase includes seed spreading. The creature
+The [seed spreading run](seed_spread_profile.md) used the compiled extension.
+For local comparisons, save a run with `--json before.json` and repeat it
+after a change with `--compare before.json --json after-timing.json`.
+The daily phase includes seed spreading. The creature
 turn phase runs separately and can fluctuate independently.
 
 Each timed call uses `perf_counter_ns()` around `Terrain.step()`. Without
@@ -212,6 +238,6 @@ to optimization. Compare on the same machine under similar load.
 
 The runner never creates or replaces missing maps. Restore missing or changed
 files from version control. To create a separate set for deliberate future
-revisions, use `python -m benchmarks.maps new-maps`. This requires a new
-directory and leaves the benchmark fixtures alone. Retain the original maps
+revisions, use `python -m benchmarks.maps new-maps`. This creates
+`benchmarks/results/new-maps/` and leaves the benchmark fixtures alone. Retain the original maps
 and their baseline for historical comparisons.

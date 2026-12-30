@@ -6,7 +6,6 @@ import hashlib
 import json
 import platform
 from contextlib import contextmanager
-from pathlib import Path
 from time import perf_counter_ns
 
 import numpy as np
@@ -15,6 +14,7 @@ from agents.agents import RandomCow
 from creatures import Cow
 from simulation.world import DEFAULT_JIT
 from .maps import SIZES, encode, read_map, restore_world, tiles
+from .paths import add_json_argument, result_path, write_result
 
 
 DEFAULT_DAYS = 60
@@ -147,13 +147,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS, help="Timed days per trial (default 60)")
     parser.add_argument("--repeats", type=int, default=3, help="Number of trials (default 3)")
-    parser.add_argument("--json", type=Path, help="Write results to a new JSON file")
-    parser.add_argument("--compare", type=Path, help="Show time changes versus a prior JSON file")
+    add_json_argument(parser)
+    parser.add_argument("--compare", type=result_path, help="Show time changes versus a prior JSON file")
     args = parser.parse_args()
     if args.days < 1 or args.repeats < 1:
         parser.error("Use positive days and repeats")
-    if args.json and args.json.exists():
-        parser.error(f"{args.json} already exists. Choose a new output file.")
     previous = None
     if args.compare:
         previous = json.loads(args.compare.read_text(encoding="utf-8"))
@@ -180,9 +178,7 @@ def main():
               f' {result["actions"]:8} {us:>10} {result["actions_per_second"]:10.1f}'
               f' {delta:>11}', flush=True)
     if args.json:
-        with args.json.open("x", encoding="utf-8") as file:
-            json.dump(report, file, indent=2)
-            file.write("\n")
+        write_result(args.json, report)
 
 
 if __name__ == "__main__":

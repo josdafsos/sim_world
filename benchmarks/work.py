@@ -15,6 +15,7 @@ import vegetation
 from simulation import hydrology
 from creatures import Cow
 from .maps import read_map
+from .paths import add_json_argument, new_result, result_path, write_result
 from .simulation import DEFAULT_DAYS, advance, cases, outcome, scenario
 
 
@@ -68,12 +69,27 @@ def count_work(world):
         module.argwhere = counted(np.argwhere, "mask_scans", cells="mask_cells")
         module.flatnonzero = counted(np.flatnonzero, "mask_scans", cells="mask_cells")
     plant_np.sum = counted(np.sum, "plant_sums", cells="plant_sum_cells")
+    growth = getattr(world, "growth_kernel", None)
+    erosion = getattr(world, "erosion_targets", None)
+
+    def counted_erosion(change, outgoing):
+        counts["mask_scans"] += 1
+        counts["mask_cells"] += change.size
+        return erosion(change, outgoing)
+
+    def counted_growth(grid, indices, samples, *args):
+        # A fused batch reads the same 25 cells per plant without calling np.sum.
+        if samples.ndim == 2:
+            counts["plant_sums"] += 1
+            counts["plant_sum_cells"] += 25 * len(indices)
+        return growth(grid, indices, samples, *args)
+
     rng = getattr(world, "rng", random)
     plant_rng = SimpleNamespace(random=counted(rng.random, "plant_random_draws"), randint=rng.randint)
     build_frame = counted(Cow.get_current_obs, "observations")
 
-    def observe(cow):
-        frame = build_frame(cow)
+    def observe(cow, out=None):
+        frame = build_frame(cow) if out is None else build_frame(cow, out)
         # Both the compiled grid and Python frames read one occupant per tile.
         counts["tile_lookups"] += (len(frame) - 6) // 4
         return frame
@@ -89,6 +105,8 @@ def count_work(world):
 
     with (patch.object(hydrology, "np", water_np),
           patch.object(vegetation, "np", plant_np),
+          patch.object(world, "growth_kernel", counted_growth if growth else None, create=True),
+          patch.object(world, "erosion_targets", counted_erosion if erosion else None, create=True),
           patch.object(vegetation.Vegetation, "rng", plant_rng),
           patch.object(Cow, "get_current_obs", observe),
           patch.object(Cow, "get_movement_difficulty", staticmethod(movement)),
@@ -128,15 +146,13 @@ def compare(current, baseline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--baseline", type=Path, default=BASELINE, help="Work budgets to check")
-    group.add_argument("--record", type=Path, help="Record a new baseline without checking budgets")
-    parser.add_argument("--json", type=Path, help="Save the checked counts to a new file")
+    group.add_argument("--baseline", type=result_path, default=BASELINE, help="Work budgets to check")
+    group.add_argument("--record", type=new_result, help="Record a new baseline without checking budgets")
+    add_json_argument(parser)
     args = parser.parse_args()
     if args.record and args.json:
         parser.error("Choose either --record or --json")
     output = args.record or args.json
-    if output and output.exists():
-        parser.error(f"{output} already exists. Choose a new output file.")
     baseline = None
     if not args.record:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
@@ -165,9 +181,7 @@ def main():
         for change in changes:
             print(f"  {change}")
     if output:
-        with output.open("x", encoding="utf-8") as file:
-            json.dump(report, file, indent=2)
-            file.write("\n")
+        write_result(output, report)
     return 0 if passed else 1
 
 

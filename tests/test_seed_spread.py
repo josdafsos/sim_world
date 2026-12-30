@@ -27,6 +27,52 @@ def reference_spread(world, sources=None):
 
 
 class SeedSpreadTests(SimulationTest):
+    @unittest.skipIf(vegetation._scatter_indices is None, "optional indexed spread unavailable")
+    def test_numeric_survivors_are_frozen_but_counts_are_live(self):
+        world = empty_world()
+        for i, tile in enumerate(world.flat_tiles[:3]):
+            tile.highest_content_type = "rock"
+            Grass(tile)
+            plant = tile.vegetation_dict[Grass.TYPE]
+            plant.size, plant.count = (0.0 if i == 1 else 0.8), 1
+        slots = world.prepare_step_vegetation_mat(numeric=True)
+        np.testing.assert_array_equal(slots, [0, 2])
+        self.assertEqual(slots.dtype, np.intp)
+        visits = []
+
+        def land(plant, target):
+            visits.append(plant.tile.flat_index)
+            if len(visits) == 1:
+                # Refill the dead slot without drawing from the trial stream.
+                new = world.flat_tiles[1]
+                new.vegetation_dict[Grass.TYPE] = Grass(new, must_be_planted=False)
+                new.refresh_vegetation()
+                world.plants.count[2] += 1
+            else:
+                raise RuntimeError("stop after second landing")
+
+        draws = iter([0.0] + [1.0] * 24 + [0.001, 0.8])
+        with (patch.object(Grass, "_land_seed", land),
+              patch.object(world.rng, "random", draws.__next__)):
+            with self.assertRaisesRegex(RuntimeError, "second landing"):
+                vegetation.spread_seeds(world, slots)
+        self.assertEqual(visits, [0, 2])
+        self.assertEqual(list(draws), [0.8])
+
+    @unittest.skipIf(vegetation._scatter_indices is None, "optional indexed spread unavailable")
+    def test_evolution_reads_soil_after_growth(self):
+        world = empty_world()
+        tile = world.flat_tiles[0]
+        Grass(tile)
+        tile.vegetation_dict[Grass.TYPE].size = 0.7
+        tile.highest_content_type = "rock"
+        slots = world.prepare_step_vegetation_mat(numeric=True)
+        tile.highest_content_type = "sand"
+        with patch.object(world.rng, "random", side_effect=[1.] * 25 + [0., 0.5]):
+            vegetation.spread_seeds(world, slots)
+        self.assertIn(Cactus.TYPE, tile.vegetation_dict)
+        self.assertTrue(world.plants.sand[0])
+
     def test_batch_reads_live_counts_and_respects_custom_steps(self):
         events = []
 

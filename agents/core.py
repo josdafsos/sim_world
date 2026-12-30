@@ -10,6 +10,8 @@ class Agent:
     """
     # Opt out only if learn accepts new_obs=None at the end of a turn.
     requires_next_observation = True
+    # Opt in only when predict and learn release both frames after each transition.
+    reuse_observation_frames = False
 
     def predict(self, obs) -> int:
         """Choose an index in the creature's discrete action space."""

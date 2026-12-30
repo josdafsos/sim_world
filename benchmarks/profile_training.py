@@ -4,13 +4,13 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import replace
 import hashlib
-import json
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
 from agents.agents import NeatCow
 from agents.neat_checkpoint import load_best_genome, viewer_checkpoint
+from benchmarks.paths import add_json_argument, write_result
 from benchmarks.simulation import state_digest
 from creatures import Cow
 from simulation.world import World
@@ -106,13 +106,9 @@ if __name__ == "__main__":
     group.add_argument("--recurrent", action="store_true", help="Profile recurrent networks")
     group.add_argument("--checkpoint", type=Path, help="Profile the winner of a trusted checkpoint or run")
     parser.add_argument("--training-only", action="store_true", help="Only measure three 2,000-step worlds")
-    parser.add_argument("--json", type=Path, help="Record samples in a new file")
+    add_json_argument(parser)
     args = parser.parse_args()
-    if args.json and args.json.exists():
-        parser.error("Choose a new output file")
     result = profile(optimized=not args.reference, recurrent=args.recurrent,
                      checkpoint=args.checkpoint, training_only=args.training_only)
     if args.json:
-        with args.json.open("x", encoding="utf-8") as file:
-            json.dump(result, file, indent=2)
-            file.write("\n")
+        write_result(args.json, result)

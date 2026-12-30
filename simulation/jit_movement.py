@@ -20,15 +20,23 @@ class ObservationGrid:
         self.species = np.zeros(size)
         self.population = np.zeros(size)
 
-    def fill(self, frame, source, *, meat):
-        _fill_live(frame, source, self.meat if meat else self.grass, self.species, self.population)
+    def fill(self, frame, movement, animal, *, meat):
+        _fill_live(frame, movement, animal.tile.in_map_position,
+                   self.meat if meat else self.grass, self.species, self.population,
+                   animal.CREATURE_NORMALIZED_ID, animal.current_hp / animal.MAX_HP,
+                   animal.current_food / animal.MAX_FOOD_SUPPLY,
+                   animal.movement_points / animal.MAX_MOVEMENT_POINTS,
+                   animal.species_cnt / animal.MAX_SPECIES_CNT, animal.species_cnt_change)
 
 
 @njit(cache=True)
-def _fill_live(frame, source, food, species, population):
+def _fill_live(frame, movement, source, food, species, population, kind, hp, supply, points, count, change):
+    frame[0], frame[1], frame[2] = kind, hp, supply
+    frame[3], frame[4], frame[5] = points, count, change
     for i, (dy, dx) in enumerate(_OFFSETS):
         pos = ((source[0] + dy) % food.shape[0], (source[1] + dx) % food.shape[1])
         frame[6 + 4 * i] = food[pos]
+        frame[7 + 4 * i] = movement[7 + 4 * i]
         frame[8 + 4 * i] = species[pos]
         frame[9 + 4 * i] = population[pos]
 

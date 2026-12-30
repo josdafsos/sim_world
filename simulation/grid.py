@@ -85,7 +85,7 @@ class Tile:
     __slots__ = (
         "world", "in_map_position", "surround_tiles_dict", "_occupant", "vegetation_dict", "vegetation_groups",
         "all_items_dict", "passive_items_dict", "_height_level", "water", "content_dict",
-        "highest_content_type", "flat_index", "_plants", "modifiers", "texture",
+        "_highest_content_type", "flat_index", "_plants", "modifiers", "texture",
     )
 
     def __init__(self,
@@ -176,6 +176,15 @@ class Tile:
         self.texture = world_properties.soil_types[self.highest_content_type]["color"]
 
     @property
+    def highest_content_type(self):
+        return self._highest_content_type
+
+    @highest_content_type.setter
+    def highest_content_type(self, value):
+        self._highest_content_type = value
+        self._plants.sand[self.flat_index] = value == "sand"
+
+    @property
     def nutrition(self):
         return float(self._plants.nutrition[self.flat_index])
 
@@ -210,13 +219,16 @@ class Tile:
         """Publish changes once, when a plant enters or leaves the tile."""
         self._plants.refresh(self)
         plants = self.vegetation_dict
-        self.vegetation_groups = tuple(p.GROUP for p in plants.values()) if plants else ()
+        self.publish_vegetation(tuple(p.GROUP for p in plants.values()) if plants else ())
+
+    def publish_vegetation(self, groups):
+        self.vegetation_groups = groups
         if self._plants is not self.world.plants:  # retained tile from before a reset
             return
         grid = self.world.observation_grid
         if grid is not None:
             grid.grass[self.in_map_position] = vegetation.Grass.GROUP in self.vegetation_groups
-        self.world.update_vegetation_presence(self.in_map_position, float(bool(plants)))
+        self.world.update_vegetation_presence(self.in_map_position, float(bool(groups)))
 
     def has_vegetation(self, vegetation_list: tuple[str, ...]):
         """

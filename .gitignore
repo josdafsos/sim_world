@@ -11,7 +11,13 @@
 /neat-progress.png
 /comparison.png
 
-# Local benchmark output (keep the fixtures and reports under benchmarks/)
+# Generated benchmark runs and candidate fixtures
+/benchmarks/results/
+
+# Legacy output locations. Keep the two regression baselines and maps versioned.
+/benchmarks/*.json
+!/benchmarks/baseline.json
+!/benchmarks/work_baseline.json
 /execution_time_data.txt
 /timing.json
 /profile.json

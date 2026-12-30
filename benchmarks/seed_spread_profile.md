@@ -61,7 +61,7 @@ manual updates between turns.
 
 ## Scope and reproducibility
 
-The [raw results](seed_spread_profile.json) include all trials and a separate
+The measurements included all trials and a separate
 Python function profile per scenario. The native seed extension was active.
 All 24 measured passes matched the saved fingerprints. The [profiling command](README.md#finding-bottlenecks)
 excludes setup, rendering and network training. RandomCow measures simulator

@@ -177,6 +177,44 @@ class ObservationTests(SimulationTest):
             self.assertEqual(self.agent.predict.call_args.args[0][6], 1)
             self.assertEqual(self.agent.learn.call_args.args[3]["species_cnt"], self.cow.species_cnt)
 
+    def test_opt_in_buffers_are_private_and_retain_both_sides_of_a_transition(self):
+        self.agent.reuse_observation_frames = True
+        self.cow.set_agent(self.agent)
+        other = Cow(self.agent)
+        for frame in self.cow._decision_frames:
+            for second in other._decision_frames:
+                self.assertFalse(np.shares_memory(frame, second))
+        public = self.cow.get_current_obs()
+        original = public.copy()
+        with count_work(self.world) as work:
+            self.world.step()
+            self.assertEqual(work["observations"], 2)
+        old, new = self.agent.learn.call_args.args[:2]
+        self.assertIs(old, self.cow._decision_frames[0])
+        self.assertIs(new, self.cow._decision_frames[1])
+        self.assertIsNot(old, new)
+        np.testing.assert_array_equal(old, original)
+        old[:] = -1
+        Grass(self.cow.tile)
+        self.cow._update_obs()
+        self.assertIs(self.cow.observation, old)
+        np.testing.assert_array_equal(old, self.cow.get_current_obs())
+        np.testing.assert_array_equal(public, original)
+        self.agent.reuse_observation_frames = False
+        self.cow.set_agent(self.agent)
+        self.assertIsNone(self.cow._decision_frames)
+
+    def test_reused_observation_clears_live_values_in_python_fallback(self):
+        self.agent.reuse_observation_frames = True
+        self.cow.set_agent(self.agent)
+        with patch.object(self.world, "observation_grid", None):
+            for frame in self.cow._decision_frames:
+                frame.fill(-1)
+            self.cow._update_obs()
+            np.testing.assert_array_equal(self.cow.observation, self.cow.get_current_obs())
+        with self.assertRaises(ValueError):
+            self.cow.get_current_obs(np.empty(10))
+
     def test_reset_discards_all_movement_state(self):
         self.observe()
         self.world.reset()

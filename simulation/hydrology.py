@@ -98,14 +98,21 @@ def step_water(world):
             Water.MOISTURE_TO_WATER_LEVEL_COEFF)
 
     # Keep NumPy's tanh for identical erosion values on both paths.
-    height_diff = np.tanh(flow_difference) * 3e-4  # limiting the maximum height difference per step
-    eroding_tiles = np.abs(height_diff) > 1e-7
-    intaking_water_tiles = flow_out < 1e-8  # tiles that intake water, but it does not flow further
-    flow_through_tiles = np.bitwise_not(intaking_water_tiles)  # tiles that have a through flow
+    change = np.tanh(flow_difference).ravel()
+    outgoing = flow_out.ravel()
+    if world.erosion_targets is not None:
+        sand, rock = world.erosion_targets(change, outgoing)
+    else:
+        change *= 3e-4
+        eroding = np.abs(change) > 1e-7
+        intake = outgoing < 1e-8
+        sand = np.flatnonzero(intake & eroding)
+        rock = np.flatnonzero(~intake & eroding)
+        change[sand] *= -0.01
+        change[rock] = -np.abs(change[rock])
 
     # Resolve only eroding cells in Python, in their original row-major order.
-    change = height_diff.ravel()
-    for i in np.flatnonzero(intaking_water_tiles & eroding_tiles).tolist():
-        world.flat_tiles[i].change_height_and_content(-change[i] * 0.01, "sand")
-    for i in np.flatnonzero(flow_through_tiles & eroding_tiles).tolist():
-        world.flat_tiles[i].change_height_and_content(-abs(change[i]), "rock")
+    for i in sand.tolist():
+        world.flat_tiles[i].change_height_and_content(change[i], "sand")
+    for i in rock.tolist():
+        world.flat_tiles[i].change_height_and_content(change[i], "rock")

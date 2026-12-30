@@ -54,6 +54,7 @@ def evaluate_worlds(genome, config, seeds, *, collect_rewards=False, optimized=T
         policy = NeatCow(network, reward_sink=rewards.append if collect_rewards else None)
         # Fitness depends only on outcome metadata. There is no replay buffer.
         policy.requires_next_observation = False
+        policy.reuse_observation_frames = True
         training_rollout(seed).run(policy)
         total += policy.sum_reward
     fitness = total / len(seeds)

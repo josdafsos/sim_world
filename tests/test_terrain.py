@@ -11,6 +11,21 @@ from vegetation import Grass
 
 
 class TerrainTests(SimulationTest):
+    def test_erosion_partition_preserves_thresholds_and_row_major_order(self):
+        from simulation.jit_water import erosion_targets
+
+        edge = 1e-7 / 3e-4
+        values = np.array([0.0, -0.5, 0.75, edge, -edge, np.nextafter(edge, 1.), -0.8])
+        for flow in (np.zeros(7), np.ones(7), np.array([0., 1e-8, 0., 1., 0., 1., 0.])):
+            change = values.copy()
+            sand, rock = erosion_targets(change, flow)
+            scaled = values * 3e-4
+            active = np.abs(scaled) > 1e-7
+            np.testing.assert_array_equal(sand, np.flatnonzero(active & (flow < 1e-8)))
+            np.testing.assert_array_equal(rock, np.flatnonzero(active & (flow >= 1e-8)))
+            np.testing.assert_array_equal(change[sand], -scaled[sand] * 0.01)
+            np.testing.assert_array_equal(change[rock], -np.abs(scaled[rock]))
+
     def test_cached_neighborhoods_match_fresh_generation_and_share_no_tiles(self):
         for size in ((1, 1), (1, 2), (3, 5), (25, 25)):
             for method in ("random", "consistent_random"):

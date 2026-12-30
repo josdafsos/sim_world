@@ -1,5 +1,6 @@
 """Verify benchmark workloads without putting machine-specific timing limits in CI."""
 
+import argparse
 import gzip
 import json
 import random
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks.maps import MAPS, SIZES, encode, read_map, restore_world, tiles
+from benchmarks.paths import add_json_argument, new_result, result_path, write_result
 from benchmarks.profile_simulation import profile_case
 from benchmarks.simulation import DEFAULT_DAYS, advance, cases, comparison, outcome, run_sample, scenario
 from benchmarks.work import BASELINE, compare, count_work, measure
@@ -18,6 +20,26 @@ from tests.support import SimulationTest
 
 
 class BenchmarkTests(SimulationTest):
+    def test_local_reports_round_trip_and_refuse_overwrite(self):
+        parser = argparse.ArgumentParser()
+        add_json_argument(parser)
+        with TemporaryDirectory() as tmp:
+            results = Path(tmp) / "results"
+            with patch("benchmarks.paths.RESULTS_DIR", results), patch("builtins.print"):
+                path = parser.parse_args(["--json", "after.json"]).json
+                self.assertEqual(path, results / "after.json")
+                write_result(path, {"days": 60})
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    new_result("after.json")
+                with self.assertRaises(FileExistsError):
+                    write_result(path, {})
+                self.assertEqual(json.loads(result_path("after.json").read_text()), {"days": 60})
+
+    def test_explicit_paths_bypass_local_results(self):
+        for value in ("./after.json", "benchmarks/baseline.json", str(BASELINE)):
+            with self.subTest(value=value):
+                self.assertEqual(result_path(value), Path(value))
+
     def test_saved_maps_restore_exactly_with_water_and_plants(self):
         self.assertEqual(set(SIZES), {30, 50, 100})
         for size in SIZES:

@@ -141,12 +141,19 @@ class Creature:
         self._memory_frame_stack = 1
         self._needs_next_obs = getattr(agent, "requires_next_observation", True) is not False
         self._observation_buffer = None
+        self._decision_frames = None
         if isinstance(agent, MemoryFrameStack):
             self._needs_next_obs = True
             self._memory_frame_stack = agent.get_memory_frame_stack_length()
             self._observation_buffer = deque(maxlen=self._memory_frame_stack)
             for _ in range(self._memory_frame_stack):
                 self._observation_buffer.append(np.zeros(self.OBSERVATION_SPACE))
+        elif getattr(agent, "reuse_observation_frames", False) is True:
+            self._decision_frames = self._new_decision_frames()
+
+    def _new_decision_frames(self):
+        """Only observations with a complete in-place writer support reuse."""
+        return None
 
     def new_day(self) -> bool:
         """
@@ -275,6 +282,12 @@ class Creature:
 
     def _update_obs(self, *, refresh=False) -> None:
         """Record one observation and its outcome independently of frame stacking."""
+        if self._decision_frames is not None:
+            first, second = self._decision_frames
+            # Keep old_obs intact until learn returns, including multi-action turns.
+            self.observation = self.get_current_obs(second if self.observation is first else first)
+            self._obs_metadata_dict = self._outcome()
+            return
         self._obs_metadata_dict = {}
         frame = self.get_current_obs()
         self._obs_metadata_dict.update(self._outcome())

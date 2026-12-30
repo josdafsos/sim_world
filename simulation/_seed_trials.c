@@ -4,21 +4,145 @@
 #include <Python.h>
 #include <stdint.h>
 #include <string.h>
+#include <numpy/random/bitgen.h>
+
+/* The bound callable owns both the NumPy generator and its public capsule.
+   One isolated world owns the stream. All calls run with the GIL held. */
+static bitgen_t *
+get_stream(PyObject *owner)
+{
+    return PyCapsule_GetPointer(PyTuple_GET_ITEM(owner, 1), "BitGenerator");
+}
+
+static PyObject *
+stream_random(PyObject *owner, PyObject *unused)
+{
+    bitgen_t *stream = get_stream(owner);
+    if (stream == NULL) {
+        return NULL;
+    }
+    return PyFloat_FromDouble(stream->next_double(stream->state));
+}
+
+static PyObject *
+bind_random(PyObject *module, PyObject *generator)
+{
+    static PyMethodDef method = {"random", stream_random, METH_NOARGS, NULL};
+    PyObject *capsule = PyObject_GetAttrString(generator, "capsule");
+    if (capsule == NULL) {
+        return NULL;
+    }
+    if (!PyCapsule_IsValid(capsule, "BitGenerator")) {
+        Py_DECREF(capsule);
+        PyErr_SetString(PyExc_TypeError, "expected a NumPy bit generator");
+        return NULL;
+    }
+    PyObject *owner = PyTuple_Pack(2, generator, capsule);
+    Py_DECREF(capsule);
+    if (owner == NULL) {
+        return NULL;
+    }
+    PyObject *method_obj = PyCFunction_New(&method, owner);
+    Py_DECREF(owner);
+    return method_obj;
+}
+
+/* Only bypass Python for our own callable. Instrumented draws, custom RNGs
+   and module-level random.random must still see every call. */
+static bitgen_t *
+bound_stream(PyObject *draw)
+{
+    if (PyCFunction_Check(draw) && PyCFunction_GET_FUNCTION(draw) == stream_random) {
+        return get_stream(PyCFunction_GET_SELF(draw));
+    }
+    return NULL;
+}
+
+/* Planting and population loss use randint(1, limit). Match Python's
+   getrandbits(limit.bit_length()) rejection loop, even at powers of two. */
+static PyObject *
+population_draw(PyObject *module, PyObject *args)
+{
+    PyObject *capsule;
+    int limit;
+    if (!PyArg_ParseTuple(args, "Oi", &capsule, &limit)) {
+        return NULL;
+    }
+    bitgen_t *stream = PyCapsule_GetPointer(capsule, "BitGenerator");
+    if (stream == NULL) {
+        return NULL;
+    }
+    if (limit < 1) {
+        PyErr_SetString(PyExc_ValueError, "expected a positive population limit");
+        return NULL;
+    }
+    int shift = 32;
+    for (int n = limit; n; n >>= 1) {
+        --shift;
+    }
+    uint32_t value;
+    do {
+        value = stream->next_uint32(stream->state) >> shift;
+    } while (value >= (uint32_t)limit);
+    return PyLong_FromUnsignedLong(value + 1);
+}
 
 static int
-hit(PyObject *draw, double probability)
+sample_double(PyObject *draw, double *value)
 {
     PyObject *sample = PyObject_CallNoArgs(draw);
     if (sample == NULL) {
         return -1;
     }
-    double value = PyFloat_CheckExact(sample) ? PyFloat_AS_DOUBLE(sample)
-                                              : PyFloat_AsDouble(sample);
+    *value = PyFloat_CheckExact(sample) ? PyFloat_AS_DOUBLE(sample)
+                                       : PyFloat_AsDouble(sample);
     Py_DECREF(sample);
-    if (value == -1.0 && PyErr_Occurred()) {
+    return *value == -1.0 && PyErr_Occurred() ? -1 : 0;
+}
+
+static int
+hit(PyObject *draw, double probability)
+{
+    double value;
+    if (sample_double(draw, &value) < 0) {
         return -1;
     }
     return value < probability;
+}
+
+/* Fill only the known prefix. The next operation can be randint or a
+   callback, so drawing to the end of the scratch buffer would change replay. */
+static PyObject *
+fill_draws(PyObject *module, PyObject *args)
+{
+    PyObject *draw, *output;
+    Py_buffer buffer;
+    Py_ssize_t start, count;
+    if (!PyArg_ParseTuple(args, "OOnn", &draw, &output, &start, &count) ||
+        PyObject_GetBuffer(output, &buffer, PyBUF_WRITABLE | PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) {
+        return NULL;
+    }
+    Py_ssize_t capacity = buffer.len / sizeof(double);
+    bitgen_t *stream = bound_stream(draw);
+    if (strcmp(buffer.format, "d") != 0 || start < 0 || count < 0 ||
+        start > capacity || count > capacity - start) {
+        PyErr_SetString(PyExc_ValueError, "invalid draw buffer range");
+    } else {
+        for (Py_ssize_t i = start; i < start + count; ++i) {
+            double value;
+            if (stream != NULL) {
+                value = stream->next_double(stream->state);
+            } else if (sample_double(draw, &value) < 0) {
+                break;
+            }
+            memcpy((char *)buffer.buf + i * sizeof(double), &value, sizeof(value));
+        }
+    }
+    PyBuffer_Release(&buffer);
+    if (PyErr_Occurred()) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
 }
 
 static int
@@ -114,43 +238,75 @@ scatter_many(PyObject *module, PyObject *args)
     Py_RETURN_NONE;
 }
 
-/* The source sequence is frozen before spreading. Read the numeric fields
-   only when a source is reached, since landings can change later counts. */
+/* Compact slots are frozen after growth. Read count, size and soil only as
+   each slot is reached. Landings can change a later source's population. */
 static PyObject *
 scatter_grid(PyObject *module, PyObject *args)
 {
     PyObject *sources, *draw, *index_of, *grass, *land, *evolve;
-    Py_buffer sizes, counts, moisture;
+    Py_buffer sizes, counts, moisture, indices = {0}, kind = {0}, sand = {0};
     Py_ssize_t width;
     double grass_coeff, grass_limit, cactus_coeff, cactus_limit, dry;
-    if (!PyArg_ParseTuple(args, "OOOOOO(n(dd)(dd)d)y*y*y*", &sources, &draw,
+    if (!PyArg_ParseTuple(args, "OOOOOO(n(dd)(dd)d)y*y*y*|y*y*", &sources, &draw,
                           &index_of, &grass, &land, &evolve, &width,
                           &grass_coeff, &grass_limit, &cactus_coeff, &cactus_limit,
-                          &dry, &sizes, &counts, &moisture)) {
+                          &dry, &sizes, &counts, &moisture, &kind, &sand)) {
         return NULL;
     }
-    PyObject *it = NULL;
+    PyObject *it = NULL, *source = NULL;
+    bitgen_t *stream = bound_stream(draw);
     Py_ssize_t length = sizes.len / sizeof(double);
+    Py_ssize_t pos = 0, slots = 0;
+    long grass_kind = 0;
     if (width <= 0 || grass_limit <= 0 || cactus_limit <= 0 ||
-        moisture.len != sizes.len || counts.len / sizeof(int32_t) != length) {
+        moisture.len != sizes.len || counts.len != length * sizeof(int32_t)) {
         PyErr_SetString(PyExc_ValueError, "invalid vegetation buffers or seed limits");
         goto done;
     }
-    it = PyObject_GetIter(sources);
-    if (it == NULL) {
-        goto done;
-    }
-    PyObject *source;
-    while ((source = PyIter_Next(it))) {
-        PyObject *slot = PyObject_CallOneArg(index_of, source);
-        if (slot == NULL) {
-            Py_DECREF(source);
+    if (kind.obj != NULL) {
+        /* In indexed mode the third argument is the slot-to-plant list. */
+        if (!PyList_Check(index_of) || PyList_GET_SIZE(index_of) != length ||
+            sand.obj == NULL || kind.len != length || sand.len != length) {
+            PyErr_SetString(PyExc_ValueError, "inconsistent seed grid");
             goto done;
         }
-        Py_ssize_t i = PyLong_AsSsize_t(slot);
-        Py_DECREF(slot);
+        grass_kind = PyLong_AsLong(grass);
+        if (PyErr_Occurred() || PyObject_GetBuffer(sources, &indices, PyBUF_SIMPLE) < 0) {
+            goto done;
+        }
+        if (indices.len % sizeof(Py_ssize_t) != 0) {
+            PyErr_SetString(PyExc_ValueError, "expected contiguous intp indices");
+            goto done;
+        }
+        slots = indices.len / sizeof(Py_ssize_t);
+    } else {
+        /* Explicit lists supplied by callers preserve their original objects. */
+        it = PyObject_GetIter(sources);
+        if (it == NULL) {
+            goto done;
+        }
+    }
+    for (;;) {
+        Py_ssize_t i;
+        if (it != NULL) {
+            source = PyIter_Next(it);
+            if (source == NULL) {
+                break;
+            }
+            PyObject *slot = PyObject_CallOneArg(index_of, source);
+            if (slot == NULL) {
+                goto done;
+            }
+            i = PyLong_AsSsize_t(slot);
+            Py_DECREF(slot);
+        } else {
+            if (pos == slots) {
+                break;
+            }
+            memcpy(&i, (char *)indices.buf + pos * sizeof(i), sizeof(i));
+            ++pos;
+        }
         if (i < 0 || i >= length) {
-            Py_DECREF(source);
             if (!PyErr_Occurred()) {
                 PyErr_SetString(PyExc_IndexError, "plant slot outside grid");
             }
@@ -161,37 +317,57 @@ scatter_grid(PyObject *module, PyObject *args)
         memcpy(&size, (char *)sizes.buf + i * sizeof(size), sizeof(size));
         memcpy(&count, (char *)counts.buf + i * sizeof(count), sizeof(count));
         memcpy(&water, (char *)moisture.buf + i * sizeof(water), sizeof(water));
-        int is_grass = (PyObject *)Py_TYPE(source) == grass;
+        int is_grass = it != NULL ? (PyObject *)Py_TYPE(source) == grass
+                                  : ((uint8_t *)kind.buf)[i] == grass_kind;
         double coeff = is_grass ? grass_coeff : cactus_coeff;
         double limit = is_grass ? grass_limit : cactus_limit;
         double probability = coeff * (size * count) / (limit * width);
         for (Py_ssize_t j = 0; j < width; ++j) {
-            int success = hit(draw, probability);
+            int success = stream != NULL ? stream->next_double(stream->state) < probability
+                                         : hit(draw, probability);
             if (success < 0) {
-                Py_DECREF(source);
                 goto done;
             }
             if (success) {
-                PyObject *result = PyObject_CallFunction(land, "On", source, j);
+                if (source == NULL) {
+                    source = PySequence_GetItem(index_of, i);
+                    if (source == NULL) {
+                        goto done;
+                    }
+                }
+                PyObject *offset = PyLong_FromSsize_t(j);
+                if (offset == NULL) {
+                    goto done;
+                }
+                PyObject *result = PyObject_CallFunctionObjArgs(land, source, offset, NULL);
+                Py_DECREF(offset);
                 if (result == NULL) {
-                    Py_DECREF(source);
                     goto done;
                 }
                 Py_DECREF(result);
             }
         }
-        if (is_grass && water < dry) {
+        if (is_grass && water < dry && (it != NULL || ((uint8_t *)sand.buf)[i])) {
+            if (source == NULL) {
+                source = PySequence_GetItem(index_of, i);
+                if (source == NULL) {
+                    goto done;
+                }
+            }
             PyObject *result = PyObject_CallOneArg(evolve, source);
             if (result == NULL) {
-                Py_DECREF(source);
                 goto done;
             }
             Py_DECREF(result);
         }
-        Py_DECREF(source);
+        Py_CLEAR(source);
     }
 done:
+    Py_XDECREF(source);
     Py_XDECREF(it);
+    PyBuffer_Release(&indices);
+    PyBuffer_Release(&kind);
+    PyBuffer_Release(&sand);
     PyBuffer_Release(&sizes);
     PyBuffer_Release(&counts);
     PyBuffer_Release(&moisture);
@@ -202,6 +378,10 @@ done:
 }
 
 static PyMethodDef methods[] = {
+    {"scatter_indices", scatter_grid, METH_VARARGS, "Spread seeds from frozen numeric slots."},
+    {"population_draw", population_draw, METH_VARARGS, "Draw an integer from 1 through limit."},
+    {"bind_random", bind_random, METH_O, "Bind a world's NumPy bit generator to a scalar draw."},
+    {"fill_draws", fill_draws, METH_VARARGS, "Fill a range of a writable float64 buffer."},
     {"scatter_grid", scatter_grid, METH_VARARGS,
      "Sample built-in plants from contiguous float64, int32 and float64 fields."},
     {"scatter_many", scatter_many, METH_VARARGS,

@@ -12,6 +12,7 @@ import numpy as np
 import vegetation
 from simulation.grid import Tile, build_grid
 from simulation.hydrology import step_water
+from simulation.random_stream import WorldRandom
 from tile_items import TileItem
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ class World:
             raise ValueError("Both map dimensions must be positive")
         self.map_size = size
         self.map_generation_method = generation_method
-        self.rng = random if seed is None else random.Random(seed)
+        self.rng = random if seed is None else WorldRandom(seed)
         self.numpy_rng = np.random if seed is None else np.random.RandomState(seed % 2**32)
         self.verbose = verbose
         self.reset_on_dead_world = reset_on_dead_world
@@ -44,21 +45,25 @@ class World:
         self.creatures_to_respawn = creatures_to_respawn
         self.movement_frame = None
         self.water_flow = None
+        self.erosion_targets = None
         self._observation_grid_type = None
         self._terrain_unchanged = None
         self.growth_kernel = None
+        self.seed_indices = None
         if jit:
             try:
                 from simulation.jit_movement import ObservationGrid, movement_frame, terrain_unchanged
-                from simulation.jit_water import water_flow
-                from simulation.jit_growth import grow
+                from simulation.jit_water import erosion_targets, water_flow
+                from simulation.jit_growth import grow, survivors
             except ModuleNotFoundError as exc:
                 raise ImportError("Install requirements-jit.txt for simulation JIT or pass jit=False") from exc
             self.movement_frame = movement_frame
             self.water_flow = water_flow
+            self.erosion_targets = erosion_targets
             self._observation_grid_type = ObservationGrid
             self._terrain_unchanged = terrain_unchanged
             self.growth_kernel = grow
+            self.seed_indices = survivors
 
         self.reset()
 
@@ -123,7 +128,7 @@ class World:
 
     def _step_day(self):
         self.current_time_hours = 0
-        self._seed_sources = self.prepare_step_vegetation_mat()
+        self._seed_sources = self.prepare_step_vegetation_mat(numeric=True)
         for item in self.items_prepare_step_list.copy():
             item.prepare_step()
         for item in self.items_step_list.copy():
@@ -140,8 +145,8 @@ class World:
         for _ in range(steps_cnt):
             self.step()
 
-    def prepare_step_vegetation_mat(self):
-        return vegetation.prepare_growth(self)
+    def prepare_step_vegetation_mat(self, *, numeric=False):
+        return vegetation.prepare_growth(self, numeric=numeric)
 
     def step_water_mat(self):
         self._day_costs.clear()

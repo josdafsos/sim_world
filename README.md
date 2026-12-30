@@ -70,14 +70,20 @@ optional CPython extension.
 python build_seed_trials.py
 ```
 
-The build requires setuptools, Python development headers and a C compiler
+The build requires NumPy, setuptools, Python development headers and a C compiler
 compatible with the interpreter. Restart running workers after building. The
 extension loads automatically on the next import. Build it on each target
 platform and Python version. The generated binary stays out of version control.
 
-The extension takes a day's surviving plants in one call. Rebuild older
-installations to enable `scatter_grid`, which reads size, count and moisture
-directly from the world's numeric arrays. Planting
+The extension takes a day's surviving plant indices in one call. Rebuild
+older installations for indexed seed trials and native population sampling.
+Seeded worlds share a private MT19937 stream between native trials and Python
+code, initialized from Python's seed and compatible with its RNG state.
+Unseeded worlds continue using the global Python stream. Each worker should
+own its world throughout a rollout.
+
+The native loop reads size, count, moisture and soil from the world's arrays.
+It fetches a plant object only for a seed landing or possible evolution. Planting
 and evolution still happen immediately, so earlier seeds can change later
 plants and consume random draws in the original order. Custom species keep
 their Python methods. Older builds still support per-plant trials, and workers
@@ -85,12 +91,17 @@ without the extension use Python.
 
 ## JIT for training workers
 
-Plant growth, water flow, movement cache validation and the nine-tile neighborhoods in cow
+Plant growth, water flow, erosion detection, movement cache validation and the nine-tile neighborhoods in cow
 and wolf observations use [Numba](requirements-jit.txt) by default. The standard
 `requirements.txt` install includes Numba. Training workers, the viewer and
 benchmarks use JIT automatically. Pass `jit=False` to `Rollout`, `World` or
 `Terrain` to use scalar plant growth, NumPy water flow and Python observation assembly. NEAT
 inference has its own evaluator selection.
+
+Seeded JIT worlds with the extension draw directly from the shared generator
+inside each growth batch. Unseeded worlds, custom draws and benchmark counters
+retain the buffered path. Erosion detection uses one scan and still processes
+sand before rock in row-major order.
 
 Keep workers alive across evaluations to amortize import and compilation.
 Numba can reuse compiled code from disk. See the
@@ -142,7 +153,7 @@ on an occupied tile raises `ValueError`. The ordered list determines turn order.
 Movement costs are reused across turns within a day. One compiled pass checks
 height, moisture and water depth between turns. Water updates and resets clear
 the cache. Food, occupant identity and stack size update when a tile or stack
-changes. Each observation reads those live values into an independent frame.
+changes. Public observation calls return independent frames by default.
 
 Each world owns a `world.plants` grid. Contiguous arrays hold plant kind,
 size, count, sampled moisture and soil nutrition. A tile's `flat_index`
@@ -155,8 +166,11 @@ remain. See the [plant array measurements](benchmarks/plant_arrays.md).
 NEAT training only needs outcome metadata after the last action of a turn.
 It sets `requires_next_observation = False` before assigning the policy, which
 allows `learn` to receive `new_obs=None` at that boundary. The next decision
-always gets a fresh observation. Other policies default to full transitions,
-and frame stacking always preserves every frame.
+always reads current values. NEAT training also sets `reuse_observation_frames`
+to alternate two private buffers per stack. The old and new frames remain
+distinct through `learn`. Only enable reuse for policies that release both
+frames after that call. Other policies default to full transitions with
+independent arrays. Frame stacking always preserves every frame.
 
 ## Track learning progress
 

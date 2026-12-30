@@ -4,6 +4,26 @@ import numpy as np
 from numba import njit
 
 
+@njit(cache=True)
+def erosion_targets(change, outgoing):
+    """Partition flat row-major indices into sand and rock in one pass."""
+    indices = np.empty(change.size, dtype=np.intp)
+    left, right = 0, change.size
+    for i in range(change.size):
+        delta = change[i] * 3e-4
+        if abs(delta) > 1e-7:
+            if outgoing[i] < 1e-8:
+                indices[left] = i
+                left += 1
+                change[i] = -delta * 0.01
+            else:
+                right -= 1
+                indices[right] = i
+                change[i] = -abs(delta)
+    # Reverse only the rock view to visit both groups in ascending order.
+    return indices[:left], indices[right:][::-1]
+
+
 @njit(inline="always")
 def _neighbors(y, x, rows, cols):
     # Negative indices wrap. Keep duplicate directions on one- and two-cell

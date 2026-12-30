@@ -15,7 +15,12 @@ class Animal(Creature):
         """Plant diets use the tile index. Other diets can override this rule."""
         return any(group in self.CONSUMABLE_FOOD_TYPES for group in tile.vegetation_groups)
 
-    def _movement_frame(self, tiles):
+    def _new_decision_frames(self):
+        if type(self).get_current_obs is Animal.get_current_obs and self.VISION_DISTANCE == 1:
+            return np.empty(42), np.empty(42)
+        return None
+
+    def _movement_frame(self, *, borrow=False):
         # Six self features, then food, movement, occupant ID and count per tile.
         # Only the movement column is stable between actions.
         cost = self.get_movement_difficulty
@@ -31,6 +36,7 @@ class Animal(Creature):
                                              world.moisture_level_mat, self.tile.in_map_position,
                                              self.tile.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3)
             else:
+                tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
                 frame = np.zeros(6 + 4 * len(tiles))
                 for index, target in zip(range(7, len(frame), 4), tiles):
                     frame[index] = cost(self.tile, target)
@@ -38,17 +44,17 @@ class Animal(Creature):
                 return frame
             cache[key] = frame
         # Both replay and frame stacking can retain observations indefinitely.
-        return frame.copy()
+        return frame if borrow else frame.copy()
 
-    def get_current_obs(self):
-        tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
-        obs = self._movement_frame(tiles)
-        obs[:6] = (self.CREATURE_NORMALIZED_ID, self.current_hp / self.MAX_HP,
-                   self.current_food / self.MAX_FOOD_SUPPLY,
-                   self.movement_points / self.MAX_MOVEMENT_POINTS,
-                   self.species_cnt / self.MAX_SPECIES_CNT, self.species_cnt_change)
-
-        food = self.has_food
+    def get_current_obs(self, out=None):
+        """Return an independent frame unless a decision buffer is supplied."""
+        if out is not None:
+            if self.VISION_DISTANCE != 1:
+                out = None
+            elif out.shape != (42,):
+                raise ValueError("A radius-one observation needs a 42-element buffer")
+        movement = self._movement_frame(borrow=out is not None)
+        obs = movement if out is None else out
         # A cow normally searches for just one plant group. Resolve its diet
         # once per frame, preserving custom diets and other species' food rules.
         diet = self.CONSUMABLE_FOOD_TYPES
@@ -57,8 +63,16 @@ class Animal(Creature):
         if grid is not None and self.VISION_DISTANCE == 1 and self.world.movement_frame is not None:
             meat = type(self).has_food is Wolf.has_food
             if meat or group == vegetation.Grass.GROUP:
-                grid.fill(obs, self.tile.in_map_position, meat=meat)
+                grid.fill(obs, movement, self, meat=meat)
                 return obs
+        if obs is not movement:
+            obs[:] = movement
+        obs[:6] = (self.CREATURE_NORMALIZED_ID, self.current_hp / self.MAX_HP,
+                   self.current_food / self.MAX_FOOD_SUPPLY,
+                   self.movement_points / self.MAX_MOVEMENT_POINTS,
+                   self.species_cnt / self.MAX_SPECIES_CNT, self.species_cnt_change)
+        food = self.has_food
+        tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
         for index, tile in zip(range(6, len(obs), 4), tiles):
             edible = group in tile.vegetation_groups if group is not None else food(tile)
             if edible:

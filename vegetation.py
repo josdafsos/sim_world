@@ -28,8 +28,14 @@ try:
 except ImportError:
     _scatter_grid = None
 
+try:
+    from simulation._seed_trials import scatter_indices as _scatter_indices
+except ImportError:
+    _scatter_indices = None
+
 
 EMPTY, GRASS, CACTUS, CUSTOM = range(4)
+GROWTH_BATCH = 4096
 
 
 class PlantGrid:
@@ -38,12 +44,15 @@ class PlantGrid:
     def __init__(self, shape):
         length = shape[0] * shape[1]
         self.kind = np.zeros(length, dtype=np.uint8)
+        self.sand = np.zeros(length, dtype=np.bool_)
         self.size = np.zeros(length)
         self.count = np.zeros(length, dtype=np.int32)
         self.moisture = np.zeros(length)
         self.nutrition = np.zeros(length)
         # A Python list lets cyclic GC traverse plant -> tile -> world links.
         self.handles = [None] * length
+        self.growth_draws = None
+        self.growth_deaths = None
         self.custom_tiles = 0
 
     def refresh(self, tile):
@@ -73,6 +82,19 @@ class PlantGrid:
             self.handles[i] = current
         self.custom_tiles += int(kind == CUSTOM) - int(self.kind[i] == CUSTOM)
         self.kind[i] = kind
+
+    def install_grass(self, tile, texture):
+        """A successful landing on an empty tile has no prior handle to detach."""
+        i = tile.flat_index
+        plant = Grass.__new__(Grass)
+        plant.tile, plant.texture, plant._grid = tile, texture, self
+        plant._size = plant._count = plant._moisture = None
+        tile.vegetation_dict[Grass.TYPE] = plant
+        self.handles[i] = plant
+        self.kind[i] = GRASS
+        self.size[i] = -1
+        self.count[i] = self.moisture[i] = 0
+        tile.publish_vegetation((Grass.GROUP,))
 
 
 class Vegetation:
@@ -192,6 +214,8 @@ class Vegetation:
         :param growing_power:
         """
         plants = tile.vegetation_dict
+        if type(self) is Grass and not plants and tile._plants.kind[tile.flat_index] == EMPTY:
+            tile._plants.install_grass(tile, self.texture)
         target = plants.get(self.TYPE)
         if target is None:
             if self._check_same_group_exist(tile):
@@ -199,14 +223,27 @@ class Vegetation:
             target = self.__class__(tile, texture=self.texture, must_be_planted=False)
             plants[self.TYPE] = target
             tile.refresh_vegetation()
-        if target.size < 0:
-            target.size = self.MIN_NEW_PLANT_SIZE + self.rng.random() * 0.5
+        # Built-in targets already have a numeric slot. Avoid repeated property
+        # lookups for each successful landing, including landings on full tiles.
+        grid = target._grid
+        rng = self.rng
+        if grid is not None:
+            i = tile.flat_index
+            if grid.size[i] < 0:
+                grid.size[i] = self.MIN_NEW_PLANT_SIZE + rng.random() * 0.5
+        elif target.size < 0:
+            target.size = self.MIN_NEW_PLANT_SIZE + rng.random() * 0.5
         # A full target still consumes the original population draw.
         if growing_power < 0:
-            added = 1 + self.rng.randint(1, self.MAX_CNT)
+            added = 1 + rng.randint(1, self.MAX_CNT)
         else:
-            added = 1 + int(self.rng.random() * 0.1 * growing_power)
-        target.count = min(self.MAX_CNT, target.count + added)
+            added = 1 + int(rng.random() * 0.1 * growing_power)
+        if grid is not None:
+            count = int(grid.count[i])
+            if count != self.MAX_CNT:
+                grid.count[i] = min(self.MAX_CNT, count + added)
+        else:
+            target.count = min(self.MAX_CNT, target.count + added)
 
     def _delete_plant(self):
         """
@@ -367,7 +404,7 @@ class _GridSources(list):
     """Row-major survivors from a grid containing only standard plants."""
 
 
-def prepare_growth(world):
+def prepare_growth(world, *, numeric=False):
     """Gather wrapped windows and retain surviving seed sources in row-major order."""
     active = np.flatnonzero(world.vegetation_presence_map)
     sources = []
@@ -376,9 +413,17 @@ def prepare_growth(world):
     radius = Vegetation.MOISTURE_SEARCH_RADIUS
     width = 2 * radius + 1
     moisture = world.moisture_level_mat
+    grid = world.plants
+    batch_types = tuple(cls for cls in (Grass, Cactus) if cls.MOISTURE_SEARCH_RADIUS == radius)
+    use_kernel = world.growth_kernel is not None and not grid.custom_tiles and len(batch_types) == 2
+    indexed = (numeric and use_kernel and _scatter_indices is not None
+               and world.seed_indices is not None)
+    fused = use_kernel and radius == 2 and moisture.dtype == np.float64
     # Bound cached indices to 2 MiB per shape on 64-bit workers. Larger maps
     # use a padded view and gather only the current batch of occupied cells.
-    if moisture.size * width * width <= 262144:
+    if fused:
+        lookup = None
+    elif moisture.size * width * width <= 262144:
         lookup = _moisture_indices(moisture.shape, radius)
         water = moisture.ravel()
     else:
@@ -387,30 +432,31 @@ def prepare_growth(world):
         windows = np.lib.stride_tricks.sliding_window_view(padded, (width, width))
     depth = world.water_relative_height.ravel()
     tiles = world.flat_tiles
-    grid = world.plants
     grass_type, cactus_type = Grass.TYPE, Cactus.TYPE
-    batch_types = tuple(cls for cls in (Grass, Cactus) if cls.MOISTURE_SEARCH_RADIUS == radius)
-    use_kernel = world.growth_kernel is not None and not grid.custom_tiles and len(batch_types) == 2
     if use_kernel:
-        sources = _GridSources()
+        if not indexed:
+            sources = _GridSources()
         draw = grid.handles[active[0]].rng.random
     else:
         draw = None
     # Each batch holds at most 800 KiB of 5x5 values and as many indices.
-    for start in range(0, active.size, 4096):
-        indices = active[start:start + 4096]
-        if lookup is not None:
-            values = water[lookup[indices]]
+    for start in range(0, active.size, GROWTH_BATCH):
+        indices = active[start:start + GROWTH_BATCH]
+        if fused:
+            samples = moisture
+        elif lookup is not None:
+            samples = np.sum(water[lookup[indices]], axis=1)
         else:
             rows, cols = np.divmod(indices, world.map_size[1])
             values = windows[rows, cols].reshape(indices.size, width * width)
-        sums = np.sum(values, axis=1)
+            samples = np.sum(values, axis=1)
         if use_kernel:
-            world.growth_kernel(grid, indices, sums, depth, world.map_size, draw)
-            sources.extend(filter(None, map(grid.handles.__getitem__, indices.tolist())))
+            world.growth_kernel(grid, indices, samples, depth, world.map_size, draw)
+            if not indexed:
+                sources.extend(filter(None, map(grid.handles.__getitem__, indices.tolist())))
             continue
         flooded = (depth[indices] > 1e-4).tolist()
-        for index, total, under_water in zip(indices.tolist(), sums.tolist(), flooded):
+        for index, total, under_water in zip(indices.tolist(), samples.tolist(), flooded):
             plants = tiles[index].vegetation_dict
             # A single built-in plant needs no dictionary snapshot.
             plant = plants.get(grass_type)
@@ -433,11 +479,12 @@ def prepare_growth(world):
                     plant.prepare_step_vegetation(total if plant.MOISTURE_SEARCH_RADIUS == radius else None)
                     if plants.get(plant.TYPE) is plant:
                         sources.append(plant)
-    return sources
+    return world.seed_indices(active, grid.kind) if indexed else sources
 
 
 _standard_step = Vegetation.step_vegetation
 _grass_evolve = Grass._evolve
+_grass_evolve_dry = Grass._evolve_dry
 _cactus_evolve = Cactus._evolve
 _slot = attrgetter("tile.flat_index")
 
@@ -458,13 +505,24 @@ def _seed_parameters(plant):
 def spread_seeds(world, sources=None):
     """Only tiles populated at the start of this phase can spread today."""
     if sources is not None:
-        if (sources and _scatter_grid is not None and isinstance(sources, _GridSources)
-                and Grass.step_vegetation is _standard_step and Cactus.step_vegetation is _standard_step
-                and Grass._evolve is _grass_evolve and Cactus._evolve is _cactus_evolve):
+        indexed = isinstance(sources, np.ndarray)
+        if indexed and not sources.size:
+            return
+        standard = (Grass.step_vegetation is _standard_step and Cactus.step_vegetation is _standard_step
+                    and Grass._evolve is _grass_evolve and Cactus._evolve is _cactus_evolve)
+        if indexed and not (standard and Grass._evolve_dry is _grass_evolve_dry):
+            sources = _GridSources(map(world.plants.handles.__getitem__, sources.tolist()))
+            indexed = False
+        if standard and (indexed or (isinstance(sources, _GridSources) and sources and _scatter_grid is not None)):
             grid = world.plants
-            rules = (len(sources[0].tile.surround_tiles_dict["012"]),
+            first = grid.handles[sources[0]] if indexed else sources[0]
+            rules = (len(first.tile.surround_tiles_dict["012"]),
                      (Grass.PLANTING_PROBABILITY_COEFF, Grass.MAX_CNT),
                      (Cactus.PLANTING_PROBABILITY_COEFF, Cactus.MAX_CNT), Grass.EVOLUTION_MOISTURE)
+            if indexed:
+                _scatter_indices(sources, first.rng.random, grid.handles, GRASS, _land_at, Grass._evolve_dry,
+                                 rules, grid.size, grid.count, grid.moisture, grid.kind, grid.sand)
+                return
             _scatter_grid(sources, sources[0].rng.random, _slot, Grass, _land_at, Grass._evolve_dry,
                           rules, grid.size, grid.count, grid.moisture)
             return
