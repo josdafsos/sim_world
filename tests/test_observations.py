@@ -7,6 +7,7 @@ import numpy as np
 from benchmarks.maps import read_map
 from benchmarks.simulation import scenario
 from benchmarks.work import count_work
+from creature_actions import Move, Split
 from creatures import Cow, Wolf
 from simulation.jit_movement import movement_frame
 from simulation.rollout import Rollout
@@ -65,6 +66,36 @@ class ObservationTests(SimulationTest):
         self.world.water_relative_height[target.in_map_position] = 0.1
         self.assertEqual(self.observe()[11], downhill + 2)
 
+    def test_one_compiled_terrain_check_per_reused_turn_and_live_numpy_edits(self):
+        world = self.world
+        target = self.cow.tile.get_surrounding_tile(1)[1].in_map_position
+        world.height_mat.fill(0.5)
+        with (patch.object(world, "_terrain_unchanged", wraps=world._terrain_unchanged) as validate,
+              patch("simulation.world.np.array_equal", side_effect=AssertionError)):
+            dry = self.observe()[11]
+            self.assertEqual(validate.call_count, 0)
+            self.assertEqual(self.observe()[11], dry)
+            world.height_mat[target] = 0.1  # bypass the tile setter
+            self.assertEqual(self.observe()[11], dry - 1.5)
+            world.water_relative_height[target] = 0.2
+            self.assertEqual(self.observe()[11], dry + 0.5)
+            self.assertEqual(validate.call_count, 3)
+
+    def test_python_fallback_updates_live_features_and_terrain(self):
+        world = World((5, 6), seed=42, jit=False)
+        self.assertIsNone(world.observation_grid)
+        self.assertIsNone(world._terrain_unchanged)
+        cow = Cow(self.agent)
+        world.add_creature(cow, (0, 0))
+        world.step()
+        dry = self.agent.predict.call_args.args[0]
+        world.moisture_level_mat.fill(0.5)
+        cow.species_cnt = 3
+        world.step()
+        wet = self.agent.predict.call_args.args[0]
+        self.assertEqual(wet[7], dry[7] + 2)
+        self.assertEqual(wet[9], 0.3)
+
     def test_food_index_handles_mixed_groups_evolution_and_death(self):
         tile = self.cow.tile
         Vegetation(tile)
@@ -103,6 +134,48 @@ class ObservationTests(SimulationTest):
         self.assertEqual(occupied[13], wolf.species_cnt / wolf.MAX_SPECIES_CNT)
         np.testing.assert_array_equal(empty[12:14], [0, 0])
         self.assertFalse(np.shares_memory(occupied, empty))
+
+    def test_live_grid_matches_python_across_split_merge_food_and_death(self):
+        wolf = Wolf(None)
+        self.world.add_creature(wolf, (2, 3))
+
+        def verify():
+            for stack in self.world.creatures:
+                compiled = stack.get_current_obs()
+                with patch.object(self.world, "observation_grid", None):
+                    np.testing.assert_array_equal(compiled, stack.get_current_obs())
+
+        Grass(self.cow.tile)
+        verify()
+        Split(self.cow).make_action(Split.TILE_POS_ACTION_MAPPING.index((0, 1)), False)
+        child = self.world.creatures[-1]
+        verify()
+        child.species_cnt = 4
+        verify()
+        Move(child).make_action(Move.TILE_POS_ACTION_MAPPING.index((0, -1)), False)
+        self.assertNotIn(child, self.world.creatures)
+        verify()
+        self.cow.species_cnt = 1
+        self.cow.apply_damage(100)
+        self.assertTrue(self.cow.tile.has_meat())
+        verify()
+        self.cow.tile.eat_from_tile(wolf.CONSUMABLE_FOOD_TYPES)
+        verify()
+
+    def test_outcome_only_turn_keeps_intermediate_frames_and_refreshes_next_decision(self):
+        self.agent.requires_next_observation = False
+        self.cow.set_agent(self.agent)
+        self.agent.predict.side_effect = [0, 1, 1]  # eat, finish turn, sleep
+        with count_work(self.world) as work:
+            self.world.step()
+            self.assertEqual(work["observations"], 2)
+            self.assertIs(self.agent.learn.call_args_list[0].args[1], self.agent.predict.call_args.args[0])
+            self.assertIsNone(self.agent.learn.call_args.args[1])
+            Grass(self.cow.tile)
+            self.world.step()
+            self.assertEqual(work["observations"], 3)
+            self.assertEqual(self.agent.predict.call_args.args[0][6], 1)
+            self.assertEqual(self.agent.learn.call_args.args[3]["species_cnt"], self.cow.species_cnt)
 
     def test_reset_discards_all_movement_state(self):
         self.observe()

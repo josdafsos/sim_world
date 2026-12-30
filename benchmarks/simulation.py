@@ -36,7 +36,7 @@ class CountingRandomCow(RandomCow):
         self.actions += 1
 
 
-def outcome(world, actions, turns, *, decimals=None):
+def state_digest(world, *, decimals=None):
     """Fingerprint the workload after measurement, so behavioral changes are visible."""
     state = {
         "tiles": tiles(world),
@@ -49,11 +49,15 @@ def outcome(world, actions, turns, *, decimals=None):
         # Ignore tiny differences between floating-point implementations in
         # the portable check. Never round the state used by the simulation.
         data = encode(json.loads(data, parse_float=lambda x: round(float(x), decimals)))
+    return hashlib.sha256(data).hexdigest()
+
+
+def outcome(world, actions, turns, *, decimals=None):
     return {
         "actions": actions,
         "creature_turns": turns,
         "final_cows": sum(c.species_cnt for c in world.creatures),
-        "final_sha256": hashlib.sha256(data).hexdigest(),
+        "final_sha256": state_digest(world, decimals=decimals),
     }
 
 

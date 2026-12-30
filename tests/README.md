@@ -18,17 +18,19 @@ merge case in PowerShell with the local environment.
 
 | Module | What to check |
 | --- | --- |
-| `test_population` | Turn timing, population conservation, casualties, food, decay and fresh observations |
-| `test_terrain` | Map wrapping, water flow, movement, soil nutrition and plant moisture |
+| `test_population` | Turn timing, population conservation, casualties, food, decay, fresh observations and cactus-only resets |
+| `test_terrain` | Cached and uncached map generation, wrapping, exact compiled and NumPy water flow and erosion, movement, soil nutrition and plant moisture |
 | `test_agents` | Agent interfaces, NEAT action coverage and a seeded evaluation in a separate process |
-| `test_neat_viewer` | Best-genome selection, legacy winners, inference-only playback and birth counts versus fitness |
+| `test_neat_inference` | Compiled and original outputs, custom function fallback, recurrent memory isolation, checkpoints and external executors |
+| `test_neat_viewer` | Best-genome selection, legacy winners, inference-only playback, training phase accounting and birth counts versus fitness |
 | `test_dqn` | Replay transitions, policy and target weights, wolf callbacks and frame stacking |
 | `test_rewards` | Reward window boundaries, CSV continuity, plotting and NEAT checkpoint restoration and branching |
 | `test_replay` | Repeatable growth with and without drawing to an off-screen surface |
 | `test_benchmarks` | Preserved maps, deterministic workloads, operation counters and regression checks |
 | `test_architecture` | Indexed occupancy, batched growth, independent worlds, optional dependencies and JSON frame playback |
-| `test_observations` | Day cache invalidation, live food and occupants, independent frames, work accounting, JIT defaults and Python parity on wrapped maps |
-| `test_seed_spread` | Reference trajectories, random stream order, callback failures, seedling delay and changes made by items |
+| `test_observations` | Compiled terrain checks, live food and occupants, independent frames, outcome-only learning, work accounting and Python parity on wrapped maps |
+| `test_seed_spread` | Growth, cactus decay, live moisture, custom plants, native batches, callback failures, random stream order, seedling delay and changes made by items |
+| `test_plant_grid` | Contiguous fields, live plant handles, slot reuse, mixed tiles, collection after reset, JIT parity and native seeding |
 
 The unit suite checks one simulated day on the 30×30 map with and without cows.
 Run `python -m benchmarks.work` separately for the [full performance regression test](../benchmarks/README.md).

@@ -74,7 +74,7 @@ def count_work(world):
 
     def observe(cow):
         frame = build_frame(cow)
-        # Observations read each tile's occupant directly, outside counted_lookup.
+        # Both the compiled grid and Python frames read one occupant per tile.
         counts["tile_lookups"] += (len(frame) - 6) // 4
         return frame
 

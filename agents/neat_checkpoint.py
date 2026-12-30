@@ -8,6 +8,7 @@ import neat
 
 import utils
 from agents.agents import NeatCow
+from agents.neat_inference import build_network
 from creatures import Cow
 
 
@@ -38,8 +39,8 @@ def viewer_checkpoint(path=None):
         return latest
 
 
-def load_best_cow(path):
-    """Return a read-only policy and its genome from a trusted neat-python 1.1 file."""
+def load_best_genome(path):
+    """Read the winner and its config without restoring the training process."""
     # restore_checkpoint reseeds the process RNG and replaces the reporters
     # that hold the only historical winners in older checkpoints.
     try:
@@ -47,9 +48,8 @@ def load_best_cow(path):
             _, config, population, species, _ = pickle.load(file)
         shape, actions = Cow.get_observation_action_spaces()
         settings = config.genome_config
-        if (not settings.feed_forward or settings.num_inputs != shape[0]
-                or settings.num_outputs not in (1, actions)):
-            raise ValueError(f"Expected a feed-forward cow network with {shape[0]} inputs "
+        if settings.num_inputs != shape[0] or settings.num_outputs not in (1, actions):
+            raise ValueError(f"Expected a cow network with {shape[0]} inputs "
                              f"and 1 or {actions} outputs")
         best = getattr(config, "training_state", {}).get("best")
         if best is None:
@@ -62,8 +62,13 @@ def load_best_cow(path):
                        key=lambda g: g.fitness, default=None)
         if best is None or best.fitness is None:
             raise ValueError(f"No evaluated genomes in {path}")
-        model = neat.nn.FeedForwardNetwork.create(best, config)
+        return best, config
     except (gzip.BadGzipFile, EOFError, pickle.UnpicklingError, AttributeError, ImportError,
             TypeError, KeyError) as exc:
         raise ValueError(f"Cannot load {path} as a NEAT population checkpoint: {exc}") from exc
-    return NeatCow(model, learning_enabled=False), best
+
+
+def load_best_cow(path):
+    """Return a read-only policy and its genome from a trusted neat-python 1.1 file."""
+    best, config = load_best_genome(path)
+    return NeatCow(build_network(best, config), learning_enabled=False), best

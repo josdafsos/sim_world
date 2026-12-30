@@ -8,6 +8,9 @@ class Agent:
     Base class of any agent. Must be inherited by any agent implementation.
     Any agent must implement own predict function. Implementation of learn function is optional.
     """
+    # Opt out only if learn accepts new_obs=None at the end of a turn.
+    requires_next_observation = True
+
     def predict(self, obs) -> int:
         """Choose an index in the creature's discrete action space."""
         raise NotImplementedError

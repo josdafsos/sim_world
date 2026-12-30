@@ -43,12 +43,22 @@ class World:
         self.steps_to_reset_world = steps_to_reset_world
         self.creatures_to_respawn = creatures_to_respawn
         self.movement_frame = None
+        self.water_flow = None
+        self._observation_grid_type = None
+        self._terrain_unchanged = None
+        self.growth_kernel = None
         if jit:
             try:
-                from simulation.jit_movement import movement_frame
+                from simulation.jit_movement import ObservationGrid, movement_frame, terrain_unchanged
+                from simulation.jit_water import water_flow
+                from simulation.jit_growth import grow
             except ModuleNotFoundError as exc:
-                raise ImportError("Install requirements-jit.txt for movement JIT or pass jit=False") from exc
+                raise ImportError("Install requirements-jit.txt for simulation JIT or pass jit=False") from exc
             self.movement_frame = movement_frame
+            self.water_flow = water_flow
+            self._observation_grid_type = ObservationGrid
+            self._terrain_unchanged = terrain_unchanged
+            self.growth_kernel = grow
 
         self.reset()
 
@@ -69,6 +79,8 @@ class World:
         self.water_relative_height = np.zeros(self.map_size)
         self.absorbtion_coeff_mat = np.zeros(self.map_size)
         self.vegetation_presence_map = np.zeros(self.map_size)
+        self.plants = vegetation.PlantGrid(self.map_size)
+        self.observation_grid = self._observation_grid_type(self.map_size) if self._observation_grid_type else None
         self.terrain_map = build_grid(self)
         self.flat_tiles = tuple(tile for row in self.terrain_map for tile in row)
 
@@ -86,11 +98,10 @@ class World:
     def _step_turn(self):
         # Terrain arrays are writable by clients between turns. Check once per
         # turn, outside the per-creature loop, including direct NumPy edits.
-        terrain = self.height_mat, self.moisture_level_mat, self.water_relative_height
-        if self._movement_snapshot is None or any(
-                not np.array_equal(now, old) for now, old in zip(terrain, self._movement_snapshot)):
+        if not self._movement_cache_valid():
             self._day_costs.clear()
-            self._movement_snapshot = tuple(matrix.copy() for matrix in terrain)
+            self._movement_snapshot = (self.height_mat.copy(), self.moisture_level_mat.copy(),
+                                       self.water_relative_height.copy())
         self.movement_cache = self._day_costs
         try:
             # New stacks wait for the next turn. Killed stacks skip their action.
@@ -99,6 +110,16 @@ class World:
         finally:
             self.movement_cache = None
         self.current_time_hours += self.HOURS_PER_STEP
+
+    def _movement_cache_valid(self):
+        snapshot = self._movement_snapshot
+        if snapshot is None or not self._day_costs:
+            return False
+        height, moisture, depth = self.height_mat, self.moisture_level_mat, self.water_relative_height
+        if self._terrain_unchanged is not None:
+            return self._terrain_unchanged(height, moisture, depth, *snapshot)
+        return (np.array_equal(height, snapshot[0]) and np.array_equal(moisture, snapshot[1])
+                and np.array_equal(depth, snapshot[2]))
 
     def _step_day(self):
         self.current_time_hours = 0
@@ -185,9 +206,13 @@ class World:
 
     def monitor(self):
         """Check reset conditions and restore populations below their thresholds."""
-        if self.reset_on_dead_world and not self.vegetation_presence_map.any():
+        # Grass and cactus share a food group, so check the plant type.
+        # Stop on the first non-cactus plant, normally within a few tiles.
+        if self.reset_on_dead_world and not any(
+                kind != vegetation.Cactus.TYPE
+                for tile in self.flat_tiles for kind in tile.vegetation_dict):
             if self.verbose:
-                print("The world has no vegetation, resetting...")
+                print("The world is barren or contains only cacti, resetting...")
             self.reset()
             return
         if 0 < self.steps_to_reset_world < self.total_steps:

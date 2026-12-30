@@ -55,15 +55,16 @@ Actions can change how the world develops.
 Births happen automatically at the daily update. A stack of 2–9 cows with
 health and food both above 75% has a 1% chance per cow of producing one calf
 that day. A full stack needs space before it can grow again. Splitting moves
-existing cows and earns no birth reward. Fitness credits births through the
-next action and penalizes casualties and stack deaths, so the count of births
-and final score can differ.
+existing cows and earns no birth reward. The Credited column counts births
+that reached the stack's next action. A reset or rollout ending immediately
+after a birth leaves it uncredited. Fitness also penalizes casualties and
+stack deaths.
 
 ## Accelerate seed spreading
 
-The simulation runs with a Python implementation by default. To build the
-optional CPython extension on a training worker, run this from the repository
-root with that worker's environment active.
+Seed spreading automatically uses the native batch when available. Run this
+from the repository root in each worker's environment to build or update the
+optional CPython extension.
 
 ```sh
 python build_seed_trials.py
@@ -74,18 +75,22 @@ compatible with the interpreter. Restart running workers after building. The
 extension loads automatically on the next import. Build it on each target
 platform and Python version. The generated binary stays out of version control.
 
-Both implementations draw one random value per candidate tile in the same
-order. The extension runs the trial loop in C and calls the Python planting
-rules only on successful trials. Landing a seed can consume additional random
-values before the next trial. Keeping this order preserves seeded trajectories.
+The extension takes a day's surviving plants in one call. Rebuild older
+installations to enable `scatter_grid`, which reads size, count and moisture
+directly from the world's numeric arrays. Planting
+and evolution still happen immediately, so earlier seeds can change later
+plants and consume random draws in the original order. Custom species keep
+their Python methods. Older builds still support per-plant trials, and workers
+without the extension use Python.
 
 ## JIT for training workers
 
-Built-in cow and wolf observations use [Numba](requirements-jit.txt) by default
-to calculate movement costs for a nine-tile neighborhood. The standard
+Plant growth, water flow, movement cache validation and the nine-tile neighborhoods in cow
+and wolf observations use [Numba](requirements-jit.txt) by default. The standard
 `requirements.txt` install includes Numba. Training workers, the viewer and
 benchmarks use JIT automatically. Pass `jit=False` to `Rollout`, `World` or
-`Terrain` to run the Python implementation.
+`Terrain` to use scalar plant growth, NumPy water flow and Python observation assembly. NEAT
+inference has its own evaluator selection.
 
 Keep workers alive across evaluations to amortize import and compilation.
 Numba can reuse compiled code from disk. See the
@@ -112,6 +117,12 @@ stack at a time, beginning on the first daily update. Set it to zero for a
 world-only job. Use [the benchmarks](benchmarks/README.md) for identical
 starting maps, populations and simulated day counts.
 
+By default, the monitor regenerates barren worlds and worlds where the only
+remaining plants are cacti. It checks on the first daily update and every ten
+simulated days thereafter. Set `reset_on_dead_world=False` on `Rollout`, `World`
+or `Terrain` to disable both checks. A reset continues the same rollout and
+reward history. Cacti and grass still share the cow's edible food group.
+
 ## Architecture
 
 | Component | Responsibility |
@@ -119,7 +130,7 @@ starting maps, populations and simulated day counts.
 | [World](simulation/world.py) | Owns one simulation, its random streams, ordered turn list and daily update sequence |
 | [Grid](simulation/grid.py) | Builds wrapped neighborhoods, stores soil, items and a direct pointer to each tile's occupant |
 | [Hydrology](simulation/hydrology.py) | Updates water in NumPy arrays and applies erosion to affected cells |
-| [Vegetation](vegetation.py) | Batches moisture sums and reuses the surviving plants in row-major order for seed spreading |
+| [Vegetation](vegetation.py) | Owns numeric plant fields, [compiled growth](simulation/jit_growth.py) and the ordered seed sources |
 | [Creatures](creatures.py) and [actions](creature_actions.py) | Produce observations, execute actions and report transitions through the [policy interface](agents/core.py) |
 | [Rollout](simulation/rollout.py) | Creates an isolated evaluation and optionally publishes frames |
 | [Frame capture](simulation/snapshot.py) and [Pygame viewer](viewers/pygame_view.py) | Produce and display detached, versioned frames |
@@ -128,10 +139,24 @@ starting maps, populations and simulated day counts.
 Use `world.add_creature`, `world.move_creature` and `world.remove_creature`
 for placement changes. A tile holds at most one live stack. Explicit placement
 on an occupied tile raises `ValueError`. The ordered list determines turn order.
-Movement costs are reused across turns within a day. The world checks height,
-moisture and water depth for changes between turns and discards cached costs
-on water updates and resets. Food and occupancy are read for each observation.
-Policies may retain their frames independently.
+Movement costs are reused across turns within a day. One compiled pass checks
+height, moisture and water depth between turns. Water updates and resets clear
+the cache. Food, occupant identity and stack size update when a tile or stack
+changes. Each observation reads those live values into an independent frame.
+
+Each world owns a `world.plants` grid. Contiguous arrays hold plant kind,
+size, count, sampled moisture and soil nutrition. A tile's `flat_index`
+selects its slot. Read and edit live plants through the existing tile API.
+Use planting, consumption and deletion methods for membership changes so
+the food and water indices stay current. Mixed tiles and custom species use
+Python growth rules for that world until only single-species built-in tiles
+remain. See the [plant array measurements](benchmarks/plant_arrays.md).
+
+NEAT training only needs outcome metadata after the last action of a turn.
+It sets `requires_next_observation = False` before assigning the policy, which
+allows `learn` to receive `new_obs=None` at that boundary. The next decision
+always gets a fresh observation. Other policies default to full transitions,
+and frame stacking always preserves every frame.
 
 ## Track learning progress
 
@@ -169,6 +194,7 @@ which contain pickled Python objects.
 
 ```sh
 python train_agents.py --generations 50 --checkpoint-interval 10 --reward-window 1000
+python train_agents.py --recurrent --workers 4 --generations 50
 python train_agents.py --resume --generations 50
 python train_agents.py --resume neat-checkpoint-100 --generations 20
 ```
@@ -177,8 +203,20 @@ Each new run prints its timestamped directory under `agents/neat_cow/`.
 The defaults are 300 additional generations, a checkpoint every 100
 generations and one worker per CPU. Use `--workers` to set the process count.
 A normal finish also writes a final `neat-checkpoint-N` and the winning genome
-in `winner-feedforward.pickle`. Use the population checkpoint to continue
+in `winner-feedforward.pickle` or `winner-recurrent.pickle`. Use the population checkpoint to continue
 evolution. Its suffix is the next generation to evaluate.
+
+New populations default to feed-forward networks. Pass `--recurrent` for a new
+population that allows feedback connections. Resume and playback read the
+network type from the checkpoint, so omit the flag when resuming. Each stack
+keeps its own recurrent state across decisions. New stacks, including splits
+and respawns, start with zero memory. All stacks still contribute to fitness.
+
+Both modes use [the cow configuration](agents/config_neat_cow) for new runs.
+Adjust `activation_options`, `activation_mutate_rate`, `weight_mutate_rate`,
+`node_add_prob` and `conn_add_prob` there. The compiled evaluator supports
+sum aggregation with tanh, sigmoid, ReLU and identity. Networks using other
+functions automatically use the original neat-python evaluator.
 
 The latest run resumes in place, including the saved averaging window and
 partial sum. Selecting an older checkpoint creates a new run with the matching
@@ -188,9 +226,16 @@ reward log at zero. Existing root-level checkpoints stay in place.
 Each generation uses **three new random world seeds**. Every genome faces the
 same worlds in the same order. Its fitness is the arithmetic mean of the three
 total rewards. Each world has its own state and random streams. Each worker
-builds the feed-forward network once per genome. Three worlds require three
+builds the network once per genome. Three worlds require three
 rollouts per genome. Use `--worlds 1` for a single changing world, or
 `--worlds 5` for a five-world average.
+
+At 2,000 steps per rollout, the default evaluates 6,000 steps per genome.
+Run `python -m benchmarks.profile_training --training-only` to separate world setup,
+vegetation, water, observations, actions and policy costs. Add `--checkpoint PATH`
+to measure the winner from a trusted run. See the [simulation profile](benchmarks/training_phases.md),
+[inference comparison](benchmarks/inference.md)
+and [vegetation measurements](benchmarks/growth.md).
 
 The trainer prints the run's random base seed and each generation's world
 seeds. Pass `--world-seed 42` to reproduce a schedule across runs. This setting
@@ -201,6 +246,27 @@ For the CSV, the coordinator combines every transition reward in genome and
 world order, regardless of worker completion order. A window may span worlds,
 genomes and generations.
 The curve measures population-wide reward per transition.
+
+### External workers
+
+The CLI uses a local process pool. Python callers can supply an executor
+whose `map(function, iterable)` returns results in input order. The caller
+manages worker count and shutdown. A cluster with an existing
+[Dask client](https://distributed.dask.org/en/stable/api.html#distributed.Client.get_executor)
+can use its concurrent.futures adapter.
+
+```python
+from train_agents import train_neat_cow
+
+def train_on_cluster(client):
+    with client.get_executor() as executor:
+        return train_neat_cow(generations=50, recurrent=True, executor=executor)
+```
+
+Install the same project and dependencies on each worker. Workers evaluate
+whole genomes and compile inference locally. The coordinator handles evolution,
+CSV writes and checkpoints. Dask is optional. The executor path was tested
+with local processes only.
 
 Pass an explicit seed for isolated world streams. The default random policy
 shares that world's stream. Supply a fresh policy to `job.run(policy)` when

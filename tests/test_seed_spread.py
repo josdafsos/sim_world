@@ -1,5 +1,6 @@
 """Seed dispersal must preserve both causal order and the shared random stream."""
 
+import unittest
 from unittest.mock import patch
 
 import numpy as np
@@ -8,7 +9,7 @@ from benchmarks.maps import encode, read_map, tiles
 from benchmarks.simulation import scenario
 from tests.support import SimulationTest, empty_world
 import vegetation
-from vegetation import Grass, Vegetation
+from vegetation import Cactus, Grass, Vegetation
 
 
 def reference_spread(world, sources=None):
@@ -26,6 +27,128 @@ def reference_spread(world, sources=None):
 
 
 class SeedSpreadTests(SimulationTest):
+    def test_batch_reads_live_counts_and_respects_custom_steps(self):
+        events = []
+
+        class Custom(Grass):
+            def step_vegetation(self):
+                events.append("custom")
+
+        for batch in (None, vegetation._scatter_many):
+            world = empty_world()
+            first, second, third = world.flat_tiles[:3]
+            sources = []
+            for tile, species in zip((first, second, third), (Grass, Custom, Grass)):
+                species(tile)
+                plant = tile.vegetation_dict[Grass.TYPE]
+                plant.size, plant.count = 1.0, 1
+                sources.append(plant)
+            # The first seed changes the last plant's probability from .0008
+            # to .0016 before its first draw of .001.
+            events.clear()
+            values = iter([0.0] + [1.0] * 24 + [0.001] + [1.0] * 24)
+
+            def land(plant, target):
+                events.append(("land", plant))
+                sources[-1].count += 1
+
+            with (patch.object(vegetation, "_scatter_many", batch),
+                  patch.object(world.rng, "random", values.__next__),
+                  patch.object(Grass, "_land_seed", land),
+                  patch.object(Grass, "_evolve", lambda p: events.append(("evolve", p)))):
+                vegetation.spread_seeds(world, sources)
+            self.assertEqual(list(values), [])
+            self.assertEqual(events, [("land", sources[0]), ("evolve", sources[0]), "custom",
+                                      ("land", sources[2]), ("evolve", sources[2])])
+
+    @unittest.skipIf(vegetation._scatter_many is None, "optional seed extension unavailable")
+    def test_native_batch_stops_on_callback_error(self):
+        plants = iter([1, 2])
+        values = iter([0.0, 0.5])
+
+        def fail(tile):
+            raise RuntimeError("plant failed")
+
+        def prepare(source):
+            return (1., 1., 1., 1., (source,), fail, lambda: None)
+
+        with self.assertRaisesRegex(RuntimeError, "plant failed"):
+            vegetation._scatter_many(plants, values.__next__, prepare)
+        self.assertEqual(list(plants), [2])
+        self.assertEqual(list(values), [0.5])
+
+    def test_cactus_skips_neighbor_scan_when_decay_already_decided(self):
+        world = empty_world()
+        tile = world.flat_tiles[0]
+        tile.highest_content_type = "sand"
+        Cactus(tile)
+        plant = tile.vegetation_dict[Cactus.TYPE]
+        for moisture, flooded, draws, factor, scans in (
+                (0., True, [0.25], 0.95 - 0.25 * 0.2, 0),
+                (1., False, [0.25], 0.99 - 0.25 * 0.05, 0),
+                (0., False, [0., 0.25], 0.99 - 0.25 * 0.05, 0),
+                (0., False, [0.5, 0.25], 0.9995 - 0.25 * 0.0005, 1)):
+            with self.subTest(draws=draws, flooded=flooded):
+                sample = iter(draws)
+                plant.size = 0.5
+                with patch.object(plant, "_has_neighbouring_cactus", return_value=True) as neighbors:
+                    plant._grow(moisture, flooded, sample.__next__)
+                self.assertEqual(neighbors.call_count, scans)
+                self.assertEqual(plant.size, 0.5 * factor)
+                self.assertEqual(list(sample), [])
+
+    def test_moisture_lookup_reads_live_values_and_large_map_fallback(self):
+        for size in ((1, 2), (4, 7), (101, 105)):
+            world = empty_world(size)
+            tile = world.flat_tiles[-1]
+            Grass(tile)
+            plant = tile.vegetation_dict["grass"]
+            plant.size = 0.8
+            for value in (0.25, 0.5):
+                world.moisture_level_mat.fill(value)
+                world.prepare_step_vegetation_mat()
+                self.assertEqual(plant.moisture_buffer_value, 25 * value)
+
+    def test_batched_growth_matches_scalar_rules_and_draw_order(self):
+        snapshot, _ = read_map(30)
+        with scenario(snapshot, False) as (reference, _), scenario(snapshot, False) as (actual, _):
+            for world in (reference, actual):
+                # Include submerged plants and guaranteed removals between healthy plants.
+                world.water_relative_height[::3, :] = 0.1
+                grasses = [t.vegetation_dict["grass"] for t in world.flat_tiles if "grass" in t.vegetation_dict]
+                for plant in grasses[::7]:
+                    plant.size, plant.count = 0.0, 1
+            expected = []
+            for tile in reference.flat_tiles:
+                for plant in tuple(tile.vegetation_dict.values()):
+                    plant.prepare_step_vegetation()
+                    if tile.vegetation_dict.get(plant.TYPE) is plant:
+                        expected.append(plant.tile.in_map_position)
+            survivors = actual.prepare_step_vegetation_mat()
+            self.assertEqual([p.tile.in_map_position for p in survivors], expected)
+            self.assertEqual(encode(tiles(actual)), encode(tiles(reference)))
+            self.assertEqual(actual.rng.getstate(), reference.rng.getstate())
+
+    def test_custom_grass_and_mixed_tiles_keep_their_own_growth_rules(self):
+        class ShortRoots(Grass):
+            MOISTURE_SEARCH_RADIUS = 1
+
+            def _compute_plant_growth(self):
+                self.size = 0.75
+
+        world = empty_world()
+        world.moisture_level_mat.fill(1.0)
+        first, second = world.flat_tiles[:2]
+        ShortRoots(first)
+        Grass(second)
+        Vegetation(second)
+        for plant in second.vegetation_dict.values():
+            plant.size = 0.6
+        plants = world.prepare_step_vegetation_mat()
+        self.assertEqual(plants, [first.vegetation_dict["grass"], *second.vegetation_dict.values()])
+        self.assertEqual(plants[0].size, 0.75)
+        self.assertEqual([p.moisture_buffer_value for p in plants], [9, 25, 25])
+
     def test_seeded_days_match_reference_including_next_random_draws(self):
         snapshot, _ = read_map(30)
         with scenario(snapshot, False) as (reference, _), scenario(snapshot, False) as (actual, _):

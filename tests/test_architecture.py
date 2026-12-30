@@ -111,6 +111,7 @@ class SimulationBoundaryTests(SimulationTest):
             self.assertEqual(work["stack_probes"], 0)
             self.assertEqual(work["plant_sums"], 1)
             self.assertEqual(work["plant_sum_cells"], 298 * 25)
+            self.assertEqual(work["water_pads"], 0)
             self.assertEqual(work["mask_cells"], 3 * 30 * 30)
             self.assertLessEqual(work["movement_costs"], 952)
             self.assertIsNone(world.movement_cache)

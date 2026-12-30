@@ -53,6 +53,12 @@ class Animal(Creature):
         # once per frame, preserving custom diets and other species' food rules.
         diet = self.CONSUMABLE_FOOD_TYPES
         group = diet[0] if type(self).has_food is Animal.has_food and len(diet) == 1 else None
+        grid = self.world.observation_grid
+        if grid is not None and self.VISION_DISTANCE == 1 and self.world.movement_frame is not None:
+            meat = type(self).has_food is Wolf.has_food
+            if meat or group == vegetation.Grass.GROUP:
+                grid.fill(obs, self.tile.in_map_position, meat=meat)
+                return obs
         for index, tile in zip(range(6, len(obs), 4), tiles):
             edible = group in tile.vegetation_groups if group is not None else food(tile)
             if edible:

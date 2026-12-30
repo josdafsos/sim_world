@@ -19,6 +19,7 @@ class Rollout:
     population: int = 6
     generation_method: str = "consistent_random"
     jit: bool = DEFAULT_JIT
+    reset_on_dead_world: bool = True
 
     def run(self, policy=None, *, species=Cow, publish: Callable[[dict], None] | None = None,
             frame_interval: int = 1) -> World:
@@ -26,6 +27,7 @@ class Rollout:
         if self.steps < 0 or self.population < 0 or frame_interval < 1:
             raise ValueError("Steps and population must be nonnegative and frame_interval positive")
         world = World(self.size, seed=self.seed, jit=self.jit,
+                      reset_on_dead_world=self.reset_on_dead_world,
                       generation_method=self.generation_method, steps_to_reset_world=10_000)
         if self.population:
             if policy is None:

@@ -50,7 +50,7 @@ class Water:
         self.tile.world.update_absorbtion_coeff(self.tile.in_map_position, self.absorption_coeff)
 
 
-def step_water(world):
+def _numpy_flow(world):
     """Distribute water to lower cardinal neighbors, including wrapped edges."""
     height = world.height_mat + world.water_relative_height
     padded_height = np.pad(height, 1, mode="wrap")
@@ -83,8 +83,21 @@ def step_water(world):
     np.subtract(moisture, Water.MOISTURE_LEVEL_TO_RISE_HEIGHT, out=depth)
     depth *= Water.MOISTURE_TO_WATER_LEVEL_COEFF
     np.maximum(depth, 0, out=depth)
+    return flow_difference, flow_out
 
-    # Computing erosion due to flow
+
+def step_water(world):
+    """Apply flow and then erode the affected cells in deterministic order."""
+    if world.water_flow is None:
+        flow_difference, flow_out = _numpy_flow(world)
+    else:
+        flow_difference, flow_out = world.water_flow(
+            world.height_mat, world.water_relative_height, world.moisture_level_mat,
+            world.absorbtion_coeff_mat, world.vegetation_presence_map, world.water_source_mat,
+            Water.FLOW_RATE_TIME_CONSTANT, Water.MOISTURE_LEVEL_TO_RISE_HEIGHT,
+            Water.MOISTURE_TO_WATER_LEVEL_COEFF)
+
+    # Keep NumPy's tanh for identical erosion values on both paths.
     height_diff = np.tanh(flow_difference) * 3e-4  # limiting the maximum height difference per step
     eroding_tiles = np.abs(height_diff) > 1e-7
     intaking_water_tiles = flow_out < 1e-8  # tiles that intake water, but it does not flow further

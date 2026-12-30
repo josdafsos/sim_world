@@ -6,7 +6,7 @@ from agents.core import Agent
 from creature_actions import Eat, Move, Split
 from creatures import Cow, Wolf
 from tile_items import DeadBody
-from vegetation import Grass
+from vegetation import Cactus, Grass
 
 
 class PopulationTests(SimulationTest):
@@ -19,6 +19,33 @@ class PopulationTests(SimulationTest):
 
     def population(self):
         return sum(stack.species_cnt for stack in self.world.creatures)
+
+    def test_dead_world_switch_covers_empty_and_cactus_only_maps(self):
+        for cactus in (False, True):
+            world = empty_world()
+            tile = world.flat_tiles[0]
+            if cactus:
+                tile.highest_content_type = "sand"
+                Cactus(tile)
+                self.assertIn(Cactus.TYPE, tile.vegetation_dict)
+            world.monitor()
+            self.assertIs(tile, world.flat_tiles[0])
+            world.reset_on_dead_world = True
+            world.monitor()
+            self.assertIsNot(tile, world.flat_tiles[0])
+
+    def test_monitor_keeps_mixed_world_until_last_grass_is_removed(self):
+        self.world.reset_on_dead_world = True
+        sand, pasture = self.world.flat_tiles[:2]
+        sand.highest_content_type = "sand"
+        Cactus(sand)
+        Grass(pasture)
+        self.world.monitor()
+        self.assertIs(sand, self.world.flat_tiles[0])
+        pasture.consume_vegetation(Cow.CONSUMABLE_FOOD_TYPES)
+        self.world.monitor()
+        self.assertIsNot(sand, self.world.flat_tiles[0])
+        self.assertIsNone(self.cow.tile.occupant)
 
     def split(self):
         direction = Split.TILE_POS_ACTION_MAPPING.index((0, 1))

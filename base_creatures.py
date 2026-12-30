@@ -86,7 +86,7 @@ class Creature:
             self.current_hp: float = self.MAX_HP
             self.movement_points: float = self.MAX_MOVEMENT_POINTS
             self.current_food: float = 0.85 * self.MAX_FOOD_SUPPLY  # opposite of hunger value
-            self.species_cnt: int = 5  # current number of species at the tile
+            self._species_cnt: int = 5
             self.observation = None
             self.days_since_death: int = 0  # if positive sets the creature to the dead state. First day is the day of death
             self.species_cnt_change: int = 0  # indicates change in size of the stack for birth/death. Reset on new action.
@@ -94,7 +94,7 @@ class Creature:
             self.current_hp: float = creature_to_copy.current_hp
             self.movement_points: float = creature_to_copy.movement_points
             self.current_food: float = creature_to_copy.current_food
-            self.species_cnt: int = creature_to_copy.species_cnt
+            self._species_cnt = creature_to_copy.species_cnt
             self.observation = creature_to_copy.observation
             self.days_since_death: int = creature_to_copy.days_since_death
             self.species_cnt_change: int = 0
@@ -112,6 +112,18 @@ class Creature:
         if self_tile is not None:
             self.set_tile(self_tile)
 
+    @property
+    def species_cnt(self):
+        return self._species_cnt
+
+    @species_cnt.setter
+    def species_cnt(self, count):
+        self._species_cnt = count
+        if self.tile is not None and self.tile.occupant is self:
+            grid = self.world.observation_grid
+            if grid is not None:
+                grid.population[self.tile.in_map_position] = count / self.MAX_SPECIES_CNT
+
     def set_tile(self, tile):
         """Place an unregistered stack or relocate a live one and refresh its frame."""
         if self.tile is not None and self.tile.occupant is self:
@@ -123,9 +135,14 @@ class Creature:
 
     def set_agent(self, agent):
         self._agent = agent
+        # A recurrent controller has local memory. Learning and fitness still
+        # belong to the shared policy, including for stacks created by splits.
+        self._controller = agent.for_stack() if hasattr(type(agent), "for_stack") else agent
         self._memory_frame_stack = 1
+        self._needs_next_obs = getattr(agent, "requires_next_observation", True) is not False
         self._observation_buffer = None
         if isinstance(agent, MemoryFrameStack):
+            self._needs_next_obs = True
             self._memory_frame_stack = agent.get_memory_frame_stack_length()
             self._observation_buffer = deque(maxlen=self._memory_frame_stack)
             for _ in range(self._memory_frame_stack):
@@ -150,8 +167,9 @@ class Creature:
                 and self.current_food > 0.75 * self.MAX_FOOD_SUPPLY
                 and self.world.rng.random() < self.CHANCE_OF_BIRTH * self.species_cnt):
             newborn_creatures = 1
-        self.species_cnt += newborn_creatures
-        self.species_cnt_change += newborn_creatures
+        if newborn_creatures:
+            self.species_cnt += newborn_creatures
+            self.species_cnt_change += newborn_creatures
 
         return False
 
@@ -178,16 +196,24 @@ class Creature:
         has_done_action = False
         while self.species_cnt > 0 and self.days_since_death < 1:
             old_obs = self.observation
-            action_idx = self._agent.predict(old_obs)
+            action_idx = self._controller.predict(old_obs)
             action, action_option_number = self._action_mapping_tuple[action_idx]
             if self.verbose > 0:
                 print(f"action: {action.TYPE}, option number: ({action_option_number})")
             is_final_action = action.make_action(action_option_number, has_done_action)
-            self._update_obs()
+            finished = (is_final_action or self.movement_points < 1e-4 or
+                        self.species_cnt < 1 or self.days_since_death > 0)
+            if finished and not self._needs_next_obs:
+                # The next decision always refreshes the frame. Only the
+                # outcome is needed by policies that opt out of replay.
+                self.observation = None
+                self._obs_metadata_dict = self._outcome()
+            else:
+                self._update_obs()
             self._agent.learn(old_obs, self.observation, np.array((action_idx,)), self._obs_metadata_dict)
             self.species_cnt_change = 0
             has_done_action = True
-            if self.movement_points < 1e-4 or is_final_action:
+            if finished:
                 break
 
     def apply_damage(self, damage: float):
@@ -240,15 +266,18 @@ class Creature:
 
         raise NotImplementedError
 
+    def _outcome(self):
+        return {
+            "species_cnt": self.species_cnt,
+            "species_cnt_change": self.species_cnt_change,
+            "dead": self.days_since_death > 0,
+        }
+
     def _update_obs(self, *, refresh=False) -> None:
         """Record one observation and its outcome independently of frame stacking."""
         self._obs_metadata_dict = {}
         frame = self.get_current_obs()
-        self._obs_metadata_dict.update({
-            "species_cnt": self.species_cnt,
-            "species_cnt_change": self.species_cnt_change,
-            "dead": self.days_since_death > 0,
-        })
+        self._obs_metadata_dict.update(self._outcome())
         if self._memory_frame_stack == 1:
             self.observation = frame
         else:

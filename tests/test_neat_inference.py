@@ -1,0 +1,101 @@
+"""Verify inference against the installed neat-python reference implementation."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import neat
+import numpy as np
+
+import train_agents
+import utils
+from agents.agents import NeatCow
+from agents.neat_checkpoint import load_best_cow
+from agents.neat_inference import CompiledNetwork, build_network, compile_network
+from creature_actions import Split
+from creatures import Cow
+from simulation.rollout import Rollout
+from tests.support import SimulationTest, empty_world
+from tests.test_agents import neat_config
+
+
+class NeatInferenceTests(SimulationTest):
+    def test_hidden_nodes_outputs_and_repeated_actions_match_reference(self):
+        inputs = np.random.default_rng(42).normal(size=(50, 42))
+        for recurrent in (False, True):
+            config = neat_config()
+            config.pop_size = 3
+            config.genome_config.feed_forward = not recurrent
+            config.genome_config.num_hidden = 3
+            genome = next(iter(neat.Population(config).population.values()))
+            for i, node in enumerate(genome.nodes.values()):
+                node.activation = ("tanh", "sigmoid", "relu", "identity")[i % 4]
+            model = build_network(genome, config)
+            reference = build_network(genome, config, optimized=False)
+            self.assertIsInstance(model, CompiledNetwork)
+            self.assertEqual(model.recurrent, recurrent)
+            expected = [reference.activate(obs) for obs in inputs]
+            actual = [model.activate(obs) for obs in inputs]
+            np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+            np.testing.assert_array_equal(np.argmax(actual, axis=1), np.argmax(expected, axis=1))
+            model.reset()
+            np.testing.assert_allclose(model.activate(inputs[0]), expected[0])
+            with self.assertRaises(ValueError):
+                model.activate(inputs[0, :-1])
+
+    def test_custom_activations_and_aggregations_use_original_network(self):
+        for activation, aggregation in ((lambda x: x * 2, neat.aggregations.sum_aggregation),
+                                        (neat.activations.tanh_activation, neat.aggregations.max_aggregation)):
+            network = neat.nn.FeedForwardNetwork([-1], [0], [(0, activation, aggregation, 0, 1, [(-1, 1)])])
+            self.assertIs(compile_network(network), network)
+
+    def test_recurrent_splits_keep_distinct_memory_and_shared_fitness(self):
+        for optimized in (False, True):
+            network = neat.nn.RecurrentNetwork(
+                [-1], [0], [(0, neat.activations.identity_activation,
+                             neat.aggregations.sum_aggregation, 0., 1., [(-1, 1.), (0, 1.)])])
+            agent = NeatCow(compile_network(network) if optimized else network)
+            world = empty_world()
+            parent = Cow(agent)
+            world.add_creature(parent, (2, 2))
+            self.assertEqual(parent._controller.model.activate([1]), [1])
+            Split(parent).make_action(0, False)
+            child = world.creatures[1]
+            self.assertEqual(child._controller.model.activate([2]), [2])
+            self.assertEqual(parent._controller.model.activate([2]), [3])
+            self.assertIs(parent._agent, agent)
+            self.assertIs(child._agent, agent)
+            self.assertEqual(Cow(agent)._controller.model.activate([0]), [0])
+
+    def test_recurrent_checkpoint_and_caller_owned_executor(self):
+        population = train_agents.new_population(recurrent=True)
+        self.assertFalse(population.config.genome_config.feed_forward)
+        executor = Mock()
+        executor.map.side_effect = lambda evaluate, genomes: ((g.key, [g.key]) for g in genomes)
+        with (TemporaryDirectory() as folder, patch.object(utils, "agents_folder", folder),
+              patch.object(train_agents, "new_population", return_value=population),
+              redirect_stdout(StringIO())):
+            train_agents.train_neat_cow(recurrent=True, generations=1, executor=executor)
+            executor.map.assert_called_once()
+            executor.shutdown.assert_not_called()
+            checkpoint = train_agents.latest_checkpoint(Path(folder))
+            self.assertTrue((checkpoint.parent / "winner-recurrent.pickle").is_file())
+            loaded, _ = load_best_cow(checkpoint)
+            self.assertTrue(loaded.model.recurrent)
+            self.assertFalse(loaded.learning_enabled)
+            resumed, _ = train_agents.start_run(checkpoint, None)
+            self.assertFalse(resumed.config.genome_config.feed_forward)
+
+    def test_recurrent_evaluation_starts_fresh_on_each_world(self):
+        config = neat_config()
+        config.pop_size = 3
+        config.genome_config.feed_forward = False
+        genome = next(iter(neat.Population(config).population.values()))
+        with patch.object(train_agents, "training_rollout", lambda seed: Rollout(seed, steps=150)):
+            score, rewards = train_agents.evaluate_worlds(
+                genome, config, (124,), optimized=False, collect_rewards=True)
+            self.assertTrue(rewards)
+            self.assertEqual(train_agents.evaluate_worlds(
+                genome, config, (124, 124), collect_rewards=True), (score, rewards * 2))

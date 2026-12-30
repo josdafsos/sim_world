@@ -1,5 +1,8 @@
 """Plant life cycle and deterministic, batched daily growth."""
 
+from functools import lru_cache
+from operator import attrgetter
+
 import numpy as np
 
 
@@ -15,12 +18,68 @@ try:
 except ModuleNotFoundError:
     _scatter = _scatter_python
 
+try:
+    from simulation._seed_trials import scatter_many as _scatter_many
+except ImportError:  # Python-only workers and older native builds
+    _scatter_many = None
+
+try:
+    from simulation._seed_trials import scatter_grid as _scatter_grid
+except ImportError:
+    _scatter_grid = None
+
+
+EMPTY, GRASS, CACTUS, CUSTOM = range(4)
+
+
+class PlantGrid:
+    """World-owned, row-major fields for the mutually exclusive grass and cactus."""
+
+    def __init__(self, shape):
+        length = shape[0] * shape[1]
+        self.kind = np.zeros(length, dtype=np.uint8)
+        self.size = np.zeros(length)
+        self.count = np.zeros(length, dtype=np.int32)
+        self.moisture = np.zeros(length)
+        self.nutrition = np.zeros(length)
+        # A Python list lets cyclic GC traverse plant -> tile -> world links.
+        self.handles = [None] * length
+        self.custom_tiles = 0
+
+    def refresh(self, tile):
+        """Bind the tile's live plant, detaching old handles before slot reuse."""
+        i = tile.flat_index
+        plants = tile.vegetation_dict
+        current = next(iter(plants.values())) if len(plants) == 1 else None
+        if type(current) is Grass:
+            kind = GRASS
+        elif type(current) is Cactus:
+            kind = CACTUS
+        else:
+            kind = CUSTOM if plants else EMPTY
+            current = None
+
+        old = self.handles[i]
+        if old is not current:
+            if old is not None:
+                old._size, old._count, old._moisture = old.size, old.count, old.moisture_buffer_value
+                old._grid = None
+            if current is None:
+                self.size[i] = self.count[i] = self.moisture[i] = 0
+            else:
+                self.size[i], self.count[i], self.moisture[i] = current._size, current._count, current._moisture
+                current._grid = self
+                current._size = current._count = current._moisture = None
+            self.handles[i] = current
+        self.custom_tiles += int(kind == CUSTOM) - int(self.kind[i] == CUSTOM)
+        self.kind[i] = kind
+
 
 class Vegetation:
     """
     Base vegetation class, any vegetation class must inherit it.
     """
-    __slots__ = ("tile", "size", "count", "moisture_buffer_value", "texture")
+    __slots__ = ("tile", "texture", "_grid", "_size", "_count", "_moisture")
 
     MAX_CNT: int = 1  # maximum number of certain vegetation_dict type per tile
     MAX_LENGTH: float = 1.0  # visual length of vegetation_dict as ration of tile width
@@ -54,10 +113,10 @@ class Vegetation:
             # and thus they must be initialized even on failure to make a new plant on a tile
             return
         self.tile = self_tile
-        self.size = -1  # max 1, size of all plants of this class on this tile
-        self.count = 0
-
-        self.moisture_buffer_value = 0.0
+        # Constructors can be temporary planting requests. Only the object
+        # actually installed on the tile is allowed to write the shared slot.
+        self._grid = None
+        self._size, self._count, self._moisture = -1, 0, 0.0
         self.texture = texture
 
         if must_be_planted:
@@ -66,6 +125,47 @@ class Vegetation:
     @property
     def rng(self):
         return self.tile.world.rng
+
+    @property
+    def size(self):
+        if self._grid is None:
+            return self._size
+        value = float(self._grid.size[self.tile.flat_index])
+        # The original growth cap is the integer 1 in saved world snapshots.
+        return 1 if value == 1 else value
+
+    @size.setter
+    def size(self, value):
+        if self._grid is None:
+            self._size = value
+        else:
+            self._grid.size[self.tile.flat_index] = value
+
+    @property
+    def count(self):
+        if self._grid is None:
+            return self._count
+        return int(self._grid.count[self.tile.flat_index])
+
+    @count.setter
+    def count(self, value):
+        if self._grid is None:
+            self._count = value
+        else:
+            self._grid.count[self.tile.flat_index] = value
+
+    @property
+    def moisture_buffer_value(self):
+        if self._grid is None:
+            return self._moisture
+        return float(self._grid.moisture[self.tile.flat_index])
+
+    @moisture_buffer_value.setter
+    def moisture_buffer_value(self, value):
+        if self._grid is None:
+            self._moisture = value
+        else:
+            self._grid.moisture[self.tile.flat_index] = value
 
     def _evolve(self) -> None:
         """
@@ -112,7 +212,7 @@ class Vegetation:
         """
         Deletion of the plant instance from corresponding tile
         """
-        if self.TYPE in self.tile.vegetation_dict:
+        if self.tile.vegetation_dict.get(self.TYPE) is self:
             del self.tile.vegetation_dict[self.TYPE]
             self.tile.refresh_vegetation()
 
@@ -131,16 +231,19 @@ class Vegetation:
         Can be redefined to obtain other plant growing behaviour.
         """
 
-        tile_x, tile_y = self.tile.in_map_position
-        total_moisture = self.moisture_buffer_value
+        depth = self.tile.world.water_relative_height[self.tile.in_map_position]
+        self._grow(self.moisture_buffer_value, depth > 1e-4, self.rng.random)
 
-        if self.tile.world.water_relative_height[tile_x, tile_y] > 1e-4:  # plant is dying due to high water level
-            self.size *= 1 - 0.05 - self.rng.random() * 0.2
-        elif total_moisture < self.MIN_MOISTURE_REQUIRED or self.rng.random() < self.RANDOM_DECAY_PROBABILITY:
-            self.size *= 1 - 0.01 - self.rng.random() * 0.05 - 0.01 * (1 - self.tile.nutrition)
+    def _grow(self, moisture, flooded, draw):
+        # Both scalar updates and batched growth use the same draw order.
+        if flooded:
+            self.size *= 1 - 0.05 - draw() * 0.2
+        elif moisture < self.MIN_MOISTURE_REQUIRED or draw() < self.RANDOM_DECAY_PROBABILITY:
+            self.size *= 1 - 0.01 - draw() * 0.05 - 0.01 * (1 - self.tile.nutrition)
         else:
-            self.size *= 1 + 0.01 + self.rng.random() * 0.1 * self.tile.nutrition
-        self.size = min(self.size, 1)
+            self.size *= 1 + 0.01 + draw() * 0.1 * self.tile.nutrition
+        if self.size > 1:
+            self.size = 1
 
     def prepare_step_vegetation(self, moisture=None):
         if moisture is None:
@@ -190,32 +293,24 @@ class Cactus(Vegetation):
         """
         :return: True if in a radius of one another cactus is presented
         """
-        for tile in self.tile.get_surrounding_tile("1"):
-            if self.TYPE in tile.vegetation_dict:
+        kind = self.TYPE
+        for tile in self.tile.surround_tiles_dict["1"]:
+            if kind in tile.vegetation_dict:
                 return True
         return False
 
-    def _compute_plant_growth(self):
-        """
-        Function to compute growth/decay of plant on a tile during simulation step.
-        Can be redefined to obtain other plant growing behaviour.
-        """
-
-        tile_x, tile_y = self.tile.in_map_position
-        total_moisture = self.moisture_buffer_value
-
-        has_neighbour_cactus = self._has_neighbouring_cactus()  # neighbouring cactuses kill each other
-
-        if self.tile.world.water_relative_height[tile_x, tile_y] > 1e-4:  # plant is dying due to high water level
-            self.size *= 1 - 0.05 - self.rng.random() * 0.2
-        elif (total_moisture > self.MAX_MOISTURE_REQUIRED or
-              self.rng.random() < self.RANDOM_DECAY_PROBABILITY):
-            self.size *= 1 - 0.01 - self.rng.random() * 0.05
-        elif has_neighbour_cactus:
-            self.size *= 1 - 0.0005 - self.rng.random() * 0.0005
+    def _grow(self, moisture, flooded, draw):
+        if flooded:
+            self.size *= 1 - 0.05 - draw() * 0.2
+        elif moisture > self.MAX_MOISTURE_REQUIRED or draw() < self.RANDOM_DECAY_PROBABILITY:
+            self.size *= 1 - 0.01 - draw() * 0.05
+        elif self._has_neighbouring_cactus():
+            # Check live neighbors only when they can affect the outcome.
+            self.size *= 1 - 0.0005 - draw() * 0.0005
         else:
-            self.size *= 1 + 0.001 + self.rng.random() * 0.005
-        self.size = min(self.size, 1)
+            self.size *= 1 + 0.001 + draw() * 0.005
+        if self.size > 1:
+            self.size = 1
 
     def plant(self, tile, growing_power=-1.0) -> None:
         """
@@ -233,6 +328,7 @@ class Grass(Vegetation):
     MASS = 10
     TYPE = "grass"
     GROUP = "grass"
+    EVOLUTION_MOISTURE = 1e-3
 
     def __init__(self, self_tile, texture=(0, 120, 0), **kwargs):
         super().__init__(self_tile,
@@ -245,10 +341,30 @@ class Grass(Vegetation):
         Grass can evolve into: cactus
         """
 
-        if self.moisture_buffer_value < 1e-3 and self.tile.highest_content_type == 'sand':
+        if self.moisture_buffer_value < self.EVOLUTION_MOISTURE:
+            self._evolve_dry()
+
+    def _evolve_dry(self):
+        if self.tile.highest_content_type == 'sand':
             if self.rng.random() < 0.05:  # some percent chance to evolve into cactus
                 self._delete_plant()
                 Cactus(self.tile)
+
+
+@lru_cache(maxsize=4)
+def _moisture_indices(shape, radius):
+    """Only the wrapped positions are shared. Moisture changes every day."""
+    cells = np.arange(shape[0] * shape[1], dtype=np.intp).reshape(shape)
+    padded = np.pad(cells, radius, mode="wrap")
+    width = 2 * radius + 1
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (width, width))
+    indices = windows.reshape(cells.size, width * width)
+    indices.flags.writeable = False
+    return indices
+
+
+class _GridSources(list):
+    """Row-major survivors from a grid containing only standard plants."""
 
 
 def prepare_growth(world):
@@ -259,16 +375,58 @@ def prepare_growth(world):
         return sources
     radius = Vegetation.MOISTURE_SEARCH_RADIUS
     width = 2 * radius + 1
-    water = np.pad(world.moisture_level_mat, radius, mode="wrap")
-    windows = np.lib.stride_tricks.sliding_window_view(water, (width, width))
-    # Limit temporary storage to about 800 KiB for 5x5 neighborhoods.
+    moisture = world.moisture_level_mat
+    # Bound cached indices to 2 MiB per shape on 64-bit workers. Larger maps
+    # use a padded view and gather only the current batch of occupied cells.
+    if moisture.size * width * width <= 262144:
+        lookup = _moisture_indices(moisture.shape, radius)
+        water = moisture.ravel()
+    else:
+        lookup = None
+        padded = np.pad(moisture, radius, mode="wrap")
+        windows = np.lib.stride_tricks.sliding_window_view(padded, (width, width))
+    depth = world.water_relative_height.ravel()
+    tiles = world.flat_tiles
+    grid = world.plants
+    grass_type, cactus_type = Grass.TYPE, Cactus.TYPE
+    batch_types = tuple(cls for cls in (Grass, Cactus) if cls.MOISTURE_SEARCH_RADIUS == radius)
+    use_kernel = world.growth_kernel is not None and not grid.custom_tiles and len(batch_types) == 2
+    if use_kernel:
+        sources = _GridSources()
+        draw = grid.handles[active[0]].rng.random
+    else:
+        draw = None
+    # Each batch holds at most 800 KiB of 5x5 values and as many indices.
     for start in range(0, active.size, 4096):
         indices = active[start:start + 4096]
-        rows, cols = np.divmod(indices, world.map_size[1])
-        values = windows[rows, cols].reshape(indices.size, width * width)
+        if lookup is not None:
+            values = water[lookup[indices]]
+        else:
+            rows, cols = np.divmod(indices, world.map_size[1])
+            values = windows[rows, cols].reshape(indices.size, width * width)
         sums = np.sum(values, axis=1)
-        for index, total in zip(indices.tolist(), sums):
-            plants = world.flat_tiles[index].vegetation_dict
+        if use_kernel:
+            world.growth_kernel(grid, indices, sums, depth, world.map_size, draw)
+            sources.extend(filter(None, map(grid.handles.__getitem__, indices.tolist())))
+            continue
+        flooded = (depth[indices] > 1e-4).tolist()
+        for index, total, under_water in zip(indices.tolist(), sums.tolist(), flooded):
+            plants = tiles[index].vegetation_dict
+            # A single built-in plant needs no dictionary snapshot.
+            plant = plants.get(grass_type)
+            if plant is None:
+                plant = plants.get(cactus_type)
+            if len(plants) == 1 and type(plant) in batch_types:
+                if draw is None:
+                    draw = plant.rng.random
+                plant.moisture_buffer_value = total
+                plant._grow(total, under_water, draw)
+                if plant.size < plant.MIN_PLANT_SIZE:
+                    plant.clear_dead_plants()
+                    if plant.count <= 0:
+                        continue
+                sources.append(plant)
+                continue
             # Clearing dead plants can change this dictionary during growth.
             for plant in tuple(plants.values()):
                 if plant.TYPE in plants:
@@ -278,9 +436,43 @@ def prepare_growth(world):
     return sources
 
 
+_standard_step = Vegetation.step_vegetation
+_grass_evolve = Grass._evolve
+_cactus_evolve = Cactus._evolve
+_slot = attrgetter("tile.flat_index")
+
+
+def _land_at(plant, offset):
+    plant._land_seed(plant.tile.surround_tiles_dict["012"][offset])
+
+
+def _seed_parameters(plant):
+    """Fetch live values just before sampling. Subclasses own their rules."""
+    if type(plant) is not Grass and type(plant) is not Cactus:
+        plant.step_vegetation()
+        return None
+    return (plant.PLANTING_PROBABILITY_COEFF, plant.size, plant.count, plant.MAX_CNT,
+            plant.tile.surround_tiles_dict["012"], plant._land_seed, plant._evolve)
+
+
 def spread_seeds(world, sources=None):
     """Only tiles populated at the start of this phase can spread today."""
     if sources is not None:
+        if (sources and _scatter_grid is not None and isinstance(sources, _GridSources)
+                and Grass.step_vegetation is _standard_step and Cactus.step_vegetation is _standard_step
+                and Grass._evolve is _grass_evolve and Cactus._evolve is _cactus_evolve):
+            grid = world.plants
+            rules = (len(sources[0].tile.surround_tiles_dict["012"]),
+                     (Grass.PLANTING_PROBABILITY_COEFF, Grass.MAX_CNT),
+                     (Cactus.PLANTING_PROBABILITY_COEFF, Cactus.MAX_CNT), Grass.EVOLUTION_MOISTURE)
+            _scatter_grid(sources, sources[0].rng.random, _slot, Grass, _land_at, Grass._evolve_dry,
+                          rules, grid.size, grid.count, grid.moisture)
+            return
+        if (_scatter_many is not None and isinstance(sources, list) and sources
+                and type(sources[0]) in (Grass, Cactus) and Grass.step_vegetation is _standard_step
+                and Cactus.step_vegetation is _standard_step):
+            _scatter_many(sources, sources[0].rng.random, _seed_parameters)
+            return
         for plant in sources:
             plant.step_vegetation()
         return

@@ -41,6 +41,7 @@ class Forager(NeatCow):
 @dataclass
 class Counts:
     births: int = 0
+    credited_births: int = 0
     deaths: int = 0
     stack_deaths: int = 0
     splits: int = 0
@@ -64,6 +65,12 @@ def measure(seed, policy):
             result = super().new_day()
             counts.births += self.species_cnt - before
             return result
+
+        def make_actions(self):
+            # Births are credited on the next action. A reset or rollout
+            # boundary can end a stack's trajectory before that action.
+            counts.credited_births += max(0, self.species_cnt_change)
+            super().make_actions()
 
         def apply_damage(self, damage):
             before = self.species_cnt
@@ -97,13 +104,13 @@ def main():
     policies = {"NEAT": NeatCow(policy.model)}
     if args.compare:
         policies.update(forage=Forager(False), forage_split=Forager(True))
-    print("Policy            Seed  Spawned  Births  Deaths  Stacks lost  Splits  Fitness")
+    print("Policy            Seed  Spawned  Births  Credited  Deaths  Stacks lost  Splits  Fitness")
     for name, agent in policies.items():
         runs = []
         for seed in range(args.seed, args.seed + args.runs):
             row = measure(seed, agent)
             runs.append(row)
-            print(f"{name:<16} {seed:5} {row.spawned:8} {row.births:7} {row.deaths:7}"
+            print(f"{name:<16} {seed:5} {row.spawned:8} {row.births:7} {row.credited_births:9} {row.deaths:7}"
                   f" {row.stack_deaths:12} {row.splits:7} {row.fitness:8g}", flush=True)
         print(f"{name} mean births {mean(r.births for r in runs):.2f}, "
               f"mean fitness {mean(r.fitness for r in runs):.2f}, "

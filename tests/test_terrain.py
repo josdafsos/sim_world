@@ -1,12 +1,33 @@
 import numpy as np
+from unittest.mock import patch
 
 from tests.support import SimulationTest, empty_world
 
 from base_creatures import get_movement_difficulty_walk_swim
+from benchmarks.maps import encode, tiles
+from simulation.grid import _build_uncached_grid
+from simulation.world import World
 from vegetation import Grass
 
 
 class TerrainTests(SimulationTest):
+    def test_cached_neighborhoods_match_fresh_generation_and_share_no_tiles(self):
+        for size in ((1, 1), (1, 2), (3, 5), (25, 25)):
+            for method in ("random", "consistent_random"):
+                with self.subTest(size=size, method=method):
+                    with patch("simulation.world.build_grid", _build_uncached_grid):
+                        reference = World(size, generation_method=method, seed=19)
+                    other = World(size, generation_method=method, seed=42)
+                    actual = World(size, generation_method=method, seed=19)
+                    self.assertEqual(encode(tiles(actual)), encode(tiles(reference)))
+                    self.assertEqual(actual.rng.getstate(), reference.rng.getstate())
+                    np.testing.assert_equal(actual.numpy_rng.get_state(), reference.numpy_rng.get_state())
+                    self.assertTrue(set(other.flat_tiles).isdisjoint(actual.flat_tiles))
+                    for a, b in zip(actual.flat_tiles, reference.flat_tiles):
+                        self.assertEqual([t.in_map_position for t in a.get_surrounding_tile(2)],
+                                         [t.in_map_position for t in b.get_surrounding_tile(2)])
+                        self.assertTrue(all(t.world is actual for t in a.get_surrounding_tile(2)))
+
     def check_wrapping(self, size):
         world = empty_world(size)
         corner = world.get_tile_by_index((0, 0))
@@ -39,6 +60,30 @@ class TerrainTests(SimulationTest):
         self.assertGreater(water[0, -1], 0)
         self.assertAlmostEqual(water[-1, 0], water[1, 0])
         self.assertAlmostEqual(water[0, -1], water[0, 1])
+
+    def test_compiled_flow_and_erosion_match_numpy_exactly(self):
+        rng = np.random.default_rng(42)
+        for size in ((1, 1), (1, 2), (2, 5), (8, 3), (25, 25)):
+            with self.subTest(size=size):
+                expected = World(size, seed=7, jit=False)
+                actual = World(size, seed=7)
+                self.assertIsNone(expected.water_flow)
+                self.assertIsNotNone(actual.water_flow)
+                for field in ("moisture_level_mat", "water_relative_height", "water_source_mat"):
+                    values = rng.random(size) * (1 if field == "moisture_level_mat" else 0.05)
+                    for world in (expected, actual):
+                        getattr(world, field)[:] = values
+                moisture, depth = actual.moisture_level_mat, actual.water_relative_height
+                for _ in range(10):
+                    expected.step_water_mat()
+                    actual.step_water_mat()
+                    np.testing.assert_array_equal(moisture, expected.moisture_level_mat)
+                    np.testing.assert_array_equal(depth, expected.water_relative_height)
+                    np.testing.assert_array_equal(actual.height_mat, expected.height_mat)
+                    np.testing.assert_array_equal(actual.absorbtion_coeff_mat, expected.absorbtion_coeff_mat)
+                self.assertIs(moisture, actual.moisture_level_mat)
+                self.assertIs(depth, actual.water_relative_height)
+                self.assertEqual(encode(tiles(actual)), encode(tiles(expected)))
 
     def test_flooding_a_destination_increases_movement_cost(self):
         world = empty_world()

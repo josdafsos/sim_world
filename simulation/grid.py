@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 import tile_items
@@ -23,7 +25,40 @@ def _ring(radius):
 INNER, OUTER = _ring(1), _ring(2)
 
 
+@lru_cache(maxsize=4)
+def _neighborhoods(rows, cols):
+    """Cache only indices and selectors. No world, tile or random state is shared."""
+    plan = []
+    for y in range(rows):
+        for x in range(cols):
+            inner = tuple(((y + dy) % rows) * cols + (x + dx) % cols for dy, dx in INNER)
+            outer = tuple(((y + dy) % rows) * cols + (x + dx) % cols for dy, dx in OUTER)
+            # Consistent generation sees only previously constructed neighbors.
+            previous = tuple(i for i in inner if i < len(plan))
+            plan.append(((y, x), previous, itemgetter(*inner), itemgetter(*outer)))
+    return tuple(plan)
+
+
 def build_grid(world):
+    rows, cols = world.map_size
+    # Training workers build the same shape repeatedly. Bound the retained
+    # topology for large worlds, which can have millions of tiles.
+    if rows * cols <= 4096:
+        plan = _neighborhoods(rows, cols)
+        flat = []
+        method = world.map_generation_method
+        consistent = method == "consistent_random"
+        for pos, previous, _, _ in plan:
+            neighbors = [flat[i] for i in previous] if consistent else ()
+            flat.append(Tile(world, neighbors, pos, method))
+        for tile, (_, _, inner, outer) in zip(flat, plan):
+            tile._set_surrounding_tiles(inner(flat), outer(flat))
+        return tuple(tuple(flat[i:i + cols]) for i in range(0, len(flat), cols))
+
+    return _build_uncached_grid(world)
+
+
+def _build_uncached_grid(world):
     rows, cols = world.map_size
     grid = [[None] * cols for _ in range(rows)]
     for y in range(rows):
@@ -48,9 +83,9 @@ class Tile:
     """One cell. The occupant points to a live stack, never a body or an unregistered copy."""
 
     __slots__ = (
-        "world", "in_map_position", "surround_tiles_dict", "occupant", "vegetation_dict", "vegetation_groups",
+        "world", "in_map_position", "surround_tiles_dict", "_occupant", "vegetation_dict", "vegetation_groups",
         "all_items_dict", "passive_items_dict", "_height_level", "water", "content_dict",
-        "highest_content_type", "nutrition", "modifiers", "texture",
+        "highest_content_type", "flat_index", "_plants", "modifiers", "texture",
     )
 
     def __init__(self,
@@ -72,10 +107,11 @@ class Tile:
         self.world = world
         self.modifiers: list = []
         self.in_map_position: tuple[int, int] = in_map_position  # (row, col) indexes of the tile in the world
+        self.flat_index = in_map_position[0] * world.map_size[1] + in_map_position[1]
+        self._plants = world.plants
         self.vegetation_dict = {}
         self.vegetation_groups = ()
-        self.occupant = None
-        self.nutrition = 0
+        self._occupant = None
 
         height = world.rng.random()
         parts = {kind: world.rng.random() for kind in world_properties.soil_types}
@@ -139,6 +175,14 @@ class Tile:
             return
         self.texture = world_properties.soil_types[self.highest_content_type]["color"]
 
+    @property
+    def nutrition(self):
+        return float(self._plants.nutrition[self.flat_index])
+
+    @nutrition.setter
+    def nutrition(self, value):
+        self._plants.nutrition[self.flat_index] = value
+
     def _update_nutrition(self):
         """
         Computes nutrition of the soil based on soils in the tile, updates corresponding variable
@@ -149,10 +193,29 @@ class Tile:
             for soil, fraction in self.content_dict.items()
         )
 
+    @property
+    def occupant(self):
+        return self._occupant
+
+    @occupant.setter
+    def occupant(self, stack):
+        self._occupant = stack
+        grid = self.world.observation_grid
+        if grid is not None:
+            pos = self.in_map_position
+            grid.species[pos] = stack.CREATURE_NORMALIZED_ID if stack is not None else 0
+            grid.population[pos] = stack.species_cnt / stack.MAX_SPECIES_CNT if stack is not None else 0
+
     def refresh_vegetation(self):
         """Publish changes once, when a plant enters or leaves the tile."""
+        self._plants.refresh(self)
         plants = self.vegetation_dict
         self.vegetation_groups = tuple(p.GROUP for p in plants.values()) if plants else ()
+        if self._plants is not self.world.plants:  # retained tile from before a reset
+            return
+        grid = self.world.observation_grid
+        if grid is not None:
+            grid.grass[self.in_map_position] = vegetation.Grass.GROUP in self.vegetation_groups
         self.world.update_vegetation_presence(self.in_map_position, float(bool(plants)))
 
     def has_vegetation(self, vegetation_list: tuple[str, ...]):
@@ -290,6 +353,8 @@ class Tile:
         if item.HAS_PASSIVE:
             self.passive_items_dict[item.TYPE] = item
         self.all_items_dict[item.TYPE] = item
+        if item.TYPE == tile_items.DeadBody.TYPE and self.world.observation_grid is not None:
+            self.world.observation_grid.meat[self.in_map_position] = True
         self.world.add_active_item(item)
 
     def delete_item(self, item: TileItem) -> None:
@@ -299,5 +364,7 @@ class Tile:
         if item.HAS_PASSIVE:
             del self.passive_items_dict[item.TYPE]
         del self.all_items_dict[item.TYPE]
+        if item.TYPE == tile_items.DeadBody.TYPE and self.world.observation_grid is not None:
+            self.world.observation_grid.meat[self.in_map_position] = False
         if item.HAS_PREPARE_STEP or item.HAS_STEP:
             self.world.delete_active_item(item)

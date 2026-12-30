@@ -12,6 +12,7 @@ import numpy as np
 import main
 import utils
 from agents.neat_checkpoint import load_best_cow, viewer_checkpoint
+from benchmarks.profile_training import measure as profile_genome
 from benchmarks.reproduction import Forager, measure
 from tests.support import SimulationTest
 from tests.test_agents import neat_config
@@ -84,4 +85,20 @@ class NeatViewerTests(SimulationTest):
         self.assertEqual((baseline.spawned, baseline.births, baseline.splits), (10, 10, 0))
         self.assertGreater(split.splits, 0)
         self.assertGreater(split.fitness, 10)
-        self.assertEqual(split.fitness, split.births - split.deaths - split.stack_deaths)
+        # On day 370 the cactus-only reset follows a birth before another turn.
+        self.assertEqual(split.births - split.credited_births, 1)
+        self.assertEqual(split.fitness, split.credited_births - split.deaths - split.stack_deaths)
+
+    def test_training_profile_separates_nested_phases_and_preserves_results(self):
+        first = profile_genome(self.winner, self.config, 100, (42, 43))
+        second = profile_genome(self.winner, self.config, 100, (42, 43), optimized=False)
+        for key in ("counts", "fitness", "rewards_sha256", "final_sha256"):
+            self.assertEqual(first[key], second[key])
+        self.assertEqual(len(first["final_sha256"]), 2)
+        counts = first["counts"]
+        self.assertEqual(counts["worlds"], 2)
+        self.assertEqual(counts["days"] + counts["turns"], 200)
+        self.assertGreater(counts["actions"], 0)
+        self.assertAlmostEqual(sum(first["seconds"].values()), first["total"])
+        for key in ("growth", "water", "spread", "actions", "observations", "policy", "rewards"):
+            self.assertGreater(first["seconds"][key], 0)

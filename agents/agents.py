@@ -29,6 +29,14 @@ class NeatCow(EvolBaseClass):
                          learning_enabled=learning_enabled)
         self.model = model
 
+    def for_stack(self):
+        from agents.neat_inference import stack_network
+
+        model = stack_network(self.model)
+        if model is self.model:
+            return self
+        return NeatCow(model, learning_enabled=False)
+
     def _compute_reward(self, old_obs, new_obs, action, metadata):
         return _cow_reward(metadata)
 

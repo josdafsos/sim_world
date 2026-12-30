@@ -26,6 +26,11 @@ has its own budget so fewer calls in one area cannot hide extra work elsewhere.
 | `observations`, `movement_costs` | Cow observation builds and movement difficulty calculations, including nine per compiled neighborhood |
 | `tile_lookups`, `stack_probes` | Occupancy queries and entries actually visited in the creature list during those queries |
 
+Compiled water flow reads wrapped neighbors directly, eliminating both daily
+water pads. The mask counters still include erosion. The moisture lookup for
+vegetation stores wrapped indices only and reads current water values on every
+update.
+
 Seed spreading reuses the list of plants that survived growth. The saved
 scenarios scan three full masks per day, down from four. That saves 600,000
 cell checks over 60 days on the 100×100 map. The optional [native loop](../README.md#accelerate-seed-spreading)
@@ -38,9 +43,11 @@ casualties directly removes 44 redundant observations and 396 lookups.
 Batching reduces plant sums from 286,300 calls to 109 while still summing
 7,157,500 moisture values. The saved budgets remain the original reference.
 The one-day test in `tests/test_architecture.py` also guards the optimized paths.
-The movement cache adds three array copies on the first turn and up to three
-array comparisons per subsequent turn on unchanged terrain. These scans are
-outside the vegetation and erosion mask counters.
+The movement cache adds three array copies on the first turn. Subsequent
+turns with cached costs use one compiled comparison of all three arrays
+or separate NumPy comparisons with JIT disabled. These scans are outside
+the vegetation and erosion mask counters. Tile lookup counts include one
+occupancy read per visible cell, including compiled observation reads.
 Use `--json` to see counters omitted from the console summary.
 
 The test also checks the map digest, actions, creature turns, final population
@@ -78,6 +85,32 @@ them. Use `--baseline candidate.json` to check against that file.
   if they diverge. Neither mode renders or trains a neural network.
 
 ## Finding bottlenecks
+
+The [plant array comparison](plant_arrays.md) measures array-backed growth
+and seed spreading on four NEAT genomes and all six preserved workloads.
+
+See the [three-stage comparison](optimization_stages.md) for native seed
+batches, live observation assembly and compiled terrain checks.
+
+For the [vegetation and world generation results](growth.md), the training
+profiler measures actual NEAT policies separately from the fixed random-cow
+benchmarks. It runs locally without training or saving checkpoints.
+
+```sh
+python -m benchmarks.profile_training --json training.json
+python -m benchmarks.profile_training --reference --json reference.json
+python -m benchmarks.profile_training --training-only --checkpoint neat-checkpoint-100 --json winner.json
+```
+
+Add `--recurrent` to both commands to compare recurrent policies.
+See the [inference results](inference.md) for timings and parity checks.
+
+Use `--training-only` for three 2,000-step worlds per genome. Supply a trusted
+checkpoint or run directory to measure its best evaluated genome. The saved
+configuration determines whether it is recurrent. The profiler measures
+exclusive phase times, then records exact final world digests and a digest
+of all rewards. See [training phase results](training_phases.md) for the
+before and after comparison. `--reference` changes the NEAT evaluator only.
 
 ### Live food and occupancy
 

@@ -2,6 +2,7 @@
 
 import argparse
 from array import array
+from contextlib import nullcontext
 from copy import copy, deepcopy
 import csv
 from datetime import datetime
@@ -16,6 +17,7 @@ import neat
 import utils
 from agents.agents import NeatCow
 from agents.neat_checkpoint import latest_checkpoint
+from agents.neat_inference import build_network
 from agents.rewards import DEFAULT_REWARD_WINDOW, HEADER, RewardLog, read_rewards
 from simulation.rollout import Rollout
 
@@ -41,25 +43,29 @@ def eval_genome(genome, config, seed=None, *, collect_rewards=False):
     return evaluate_worlds(genome, config, (seed,), collect_rewards=collect_rewards)
 
 
-def evaluate_worlds(genome, config, seeds, *, collect_rewards=False):
-    """Build the feed-forward network once and score independent worlds equally."""
+def evaluate_worlds(genome, config, seeds, *, collect_rewards=False, optimized=True):
+    """Build one worker-local network and score independent worlds equally."""
     if not seeds:
         raise ValueError("Provide at least one world seed")
-    network = neat.nn.FeedForwardNetwork.create(genome, config)
+    network = build_network(genome, config, optimized=optimized)
     rewards = array("d") if collect_rewards else None
     total = 0
     for seed in seeds:
         policy = NeatCow(network, reward_sink=rewards.append if collect_rewards else None)
+        # Fitness depends only on outcome metadata. There is no replay buffer.
+        policy.requires_next_observation = False
         training_rollout(seed).run(policy)
         total += policy.sum_reward
     fitness = total / len(seeds)
     return (fitness, rewards) if collect_rewards else fitness
 
 
-def new_population():
+def new_population(*, recurrent=False):
     config_path = Path(__file__).resolve().parent / "agents" / "config_neat_cow"
     config = neat.Config(neat.DefaultGenome, neat.DefaultReproduction, neat.DefaultSpeciesSet,
                          neat.DefaultStagnation, str(config_path))
+    if recurrent:
+        config.genome_config.feed_forward = False
     return neat.Population(config)
 
 
@@ -84,16 +90,18 @@ def save_checkpoint(population, log, folder):
         del config.training_state
 
 
-def start_run(resume, reward_window):
+def start_run(resume, reward_window, *, recurrent=False):
     root = Path(utils.agents_folder).resolve() / NeatCow.AGENT_NAME
     source = None
     state = None
     if resume is None:
-        population = new_population()
+        population = new_population(recurrent=recurrent)
     else:
+        if recurrent:
+            raise ValueError("Resume uses the network type saved in the checkpoint. Omit --recurrent.")
         path = root if resume == "latest" else Path(resume).resolve()
         checkpoint = latest_checkpoint(path) if path.is_dir() or resume == "latest" else path
-        if checkpoint.name == "winner-feedforward.pickle":
+        if checkpoint.name in ("winner-feedforward.pickle", "winner-recurrent.pickle"):
             raise ValueError("Use the run directory to resume its population checkpoint")
         print(f"Restoring {checkpoint}")
         population = neat.Checkpointer.restore_checkpoint(str(checkpoint))
@@ -130,13 +138,16 @@ def start_run(resume, reward_window):
 
 
 def train_neat_cow(*, resume=None, generations=300, workers=None, checkpoint_interval=100,
-                   reward_window=None, worlds_per_generation=None, world_seed=None):
-    """Run additional generations. Only the coordinator writes training artifacts."""
+                   reward_window=None, worlds_per_generation=None, world_seed=None, recurrent=False,
+                   executor=None):
+    """Run locally or use a caller-owned executor with an ordered map method."""
+    if executor is not None and workers is not None:
+        raise ValueError("Configure worker count on the supplied executor")
     if generations < 1 or checkpoint_interval < 1 or (workers is not None and workers < 1):
         raise ValueError("generations, checkpoint_interval and workers must be positive")
     if worlds_per_generation is not None and not 1 <= worlds_per_generation <= 2**32:
         raise ValueError("worlds_per_generation must be between 1 and 2**32")
-    population, log = start_run(resume, reward_window)
+    population, log = start_run(resume, reward_window, recurrent=recurrent)
     # NEAT serializes the config in each checkpoint. Older checkpoints have
     # neither setting, so they start a new random schedule on first resume.
     config = population.config
@@ -148,13 +159,16 @@ def train_neat_cow(*, resume=None, generations=300, workers=None, checkpoint_int
     config.worlds_per_generation = worlds_per_generation
     folder = log.path.parent
     print(f"Training output: {folder}", flush=True)
+    print("Network:", "feed-forward" if config.genome_config.feed_forward else "recurrent")
     print(f"World seed: {config.world_seed}, worlds per generation: {worlds_per_generation}", flush=True)
     population.add_reporter(neat.StdOutReporter(True))
     stats = neat.StatisticsReporter()
     population.add_reporter(stats)
     first = population.generation
 
-    with multiprocessing.Pool(workers) as pool:
+    with (multiprocessing.Pool(workers) if executor is None else nullcontext(executor)) as pool:
+        ordered_map = pool.imap if executor is None else pool.map
+
         def evaluate_generation(genomes, config):
             generation = population.generation
             if generation > first and (generation - first) % checkpoint_interval == 0:
@@ -166,15 +180,16 @@ def train_neat_cow(*, resume=None, generations=300, workers=None, checkpoint_int
             print(f"Generation {generation} world seeds: {seeds}", flush=True)
             evaluate = partial(evaluate_worlds, config=config, seeds=seeds, collect_rewards=True)
             # Ordered results keep window boundaries independent of worker timing.
-            results = pool.imap(evaluate, (genome for _, genome in genomes))
-            for (_, genome), (fitness, rewards) in zip(genomes, results):
+            results = ordered_map(evaluate, [genome for _, genome in genomes])
+            for (_, genome), (fitness, rewards) in zip(genomes, results, strict=True):
                 genome.fitness = fitness
                 log.extend(rewards)
 
         winner = population.run(evaluate_generation, generations)
 
     save_checkpoint(population, log, folder)
-    with (folder / "winner-feedforward.pickle").open("wb") as file:
+    filename = "winner-feedforward.pickle" if config.genome_config.feed_forward else "winner-recurrent.pickle"
+    with (folder / filename).open("wb") as file:
         pickle.dump(winner, file)
     print(f"Best genome {winner.key}, fitness {winner.fitness}")
     return winner, stats
@@ -186,6 +201,8 @@ def main():
                         help="Continue the latest run, or supply a trusted checkpoint or run directory")
     parser.add_argument("--generations", type=int, default=300, help="Additional generations (default 300)")
     parser.add_argument("--workers", type=int, help="Parallel processes (default CPU count)")
+    parser.add_argument("--recurrent", action="store_true",
+                        help="Allow recurrent connections for a new population. Resume uses saved configuration.")
     parser.add_argument("--worlds-per-generation", "--worlds", type=int,
                         help="Shared random worlds to average per genome (default 3 or saved count)")
     parser.add_argument("--world-seed", type=int,
