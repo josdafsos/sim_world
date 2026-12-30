@@ -99,7 +99,7 @@ def restore_world(snapshot):
             plant = PLANTS[kind](tile, must_be_planted=False)
             plant.count, plant.size, plant.moisture_buffer_value = count, plant_size, buffer
             tile.vegetation_dict[kind] = plant
-            world.vegetation_presence_map[pos] = 1
+        tile.refresh_vegetation()
     return world
 
 

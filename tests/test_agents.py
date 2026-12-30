@@ -10,7 +10,7 @@ import numpy as np
 from agents.agents import NeatCow, RandomCow
 from creatures import Cow, Wolf
 from graphics import graphics
-from train_agents import eval_genome
+from train_agents import eval_genome, evaluate_worlds, generation_seeds
 
 
 def neat_config():
@@ -56,17 +56,24 @@ class NeatTests(SimulationTest):
     def test_seeded_fitness_repeats_in_a_fresh_worker(self):
         config = neat_config()
         genome = next(iter(neat.Population(config).population.values()))
-        job = (genome, config, 124)
+        seeds = (124, 456)
         with patch.object(graphics, "get_texture") as texture:
-            local = eval_genome(*job)
+            first, second = [eval_genome(genome, config, seed, collect_rewards=True) for seed in seeds]
         texture.assert_not_called()
-        self.assertTrue(np.isfinite(local))
         # Spawn forces serialization even on platforms where fork is available.
         with multiprocessing.get_context("spawn").Pool(1) as pool:
-            worker, rewards = pool.apply_async(eval_genome, job, {"collect_rewards": True}).get(timeout=90)
-        self.assertEqual(worker, local)
+            worker, rewards = pool.apply_async(evaluate_worlds, (genome, config, seeds),
+                                               {"collect_rewards": True}).get(timeout=90)
+        self.assertEqual(worker, (first[0] + second[0]) / 2)
         self.assertTrue(rewards)
-        self.assertEqual(sum(rewards), local)
+        self.assertEqual(rewards, first[1] + second[1])
+
+    def test_world_schedule_is_replayable_and_changes_with_generation(self):
+        seeds = generation_seeds(0, 7, 3)
+        self.assertEqual(len(set(seeds)), 3)
+        self.assertEqual(seeds, generation_seeds(0, 7, 3))
+        self.assertNotEqual(seeds, generation_seeds(0, 8, 3))
+        self.assertNotEqual(seeds, generation_seeds(1, 7, 3))
 
     def test_single_output_legacy_network_stays_in_range(self):
         model = Mock()

@@ -21,6 +21,44 @@ camera, X and Z zoom, and C toggles drawing. Running `python main.py` without
 arguments selects the DQN policy with learning enabled. That mode can load and
 save model checkpoints. Use the random policy for a preview.
 
+### Watch a trained NEAT cow
+
+```sh
+python main.py --agent neat --seed 42
+python main.py --agent neat --checkpoint neat-checkpoint-100 --seed 42
+```
+
+By default the viewer selects the newest checkpoint in `agents/neat_cow/`.
+It also recognizes older project-root checkpoints when that folder has none.
+Use `--checkpoint` with a file or run directory to select a specific run.
+Only open trusted checkpoints. The files contain pickled Python objects.
+
+The viewer prints the selected genome and its saved fitness. It uses the best
+genome recorded during training and the network configuration stored with it.
+For older checkpoints it checks historical generation winners and scored
+population members. Unscored offspring are skipped. Viewing leaves training
+disabled and writes no rewards or checkpoints.
+
+### Check reproduction
+
+```sh
+python -m benchmarks.reproduction --checkpoint neat-checkpoint-100 --seed 301 --runs 10 --compare
+```
+
+This replays a fixed genome in the same 25×25, 2,000-step setup as training.
+Each row counts individual cows introduced by the population monitor, births,
+deaths, successful stack splits and fitness. The optional controls use a
+simple foraging rule. The second also splits full stacks onto unoccupied
+neighboring food. Each policy starts on the same sequence of world seeds.
+Actions can change how the world develops.
+
+Births happen automatically at the daily update. A stack of 2–9 cows with
+health and food both above 75% has a 1% chance per cow of producing one calf
+that day. A full stack needs space before it can grow again. Splitting moves
+existing cows and earns no birth reward. Fitness credits births through the
+next action and penalizes casualties and stack deaths, so the count of births
+and final score can differ.
+
 ## Accelerate seed spreading
 
 The simulation runs with a Python implementation by default. To build the
@@ -147,10 +185,21 @@ partial sum. Selecting an older checkpoint creates a new run with the matching
 CSV history. Compatible legacy checkpoints without logging metadata start a new
 reward log at zero. Existing root-level checkpoints stay in place.
 
-Each [evaluation](train_agents.py) builds an independent network and world.
-NEAT fitness remains the genome's total reward. For the CSV, the coordinator
-combines transition rewards from all genomes in population order, regardless
-of worker completion order. A window may span genomes and generations.
+Each generation uses **three new random world seeds**. Every genome faces the
+same worlds in the same order. Its fitness is the arithmetic mean of the three
+total rewards. Each world has its own state and random streams. Each worker
+builds the feed-forward network once per genome. Three worlds require three
+rollouts per genome. Use `--worlds 1` for a single changing world, or
+`--worlds 5` for a five-world average.
+
+The trainer prints the run's random base seed and each generation's world
+seeds. Pass `--world-seed 42` to reproduce a schedule across runs. This setting
+is independent of NEAT's evolution seed. Resume restores the schedule and
+world count unless overridden. Older checkpoints start a new schedule.
+
+For the CSV, the coordinator combines every transition reward in genome and
+world order, regardless of worker completion order. A window may span worlds,
+genomes and generations.
 The curve measures population-wide reward per transition.
 
 Pass an explicit seed for isolated world streams. The default random policy

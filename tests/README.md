@@ -21,6 +21,7 @@ merge case in PowerShell with the local environment.
 | `test_population` | Turn timing, population conservation, casualties, food, decay and fresh observations |
 | `test_terrain` | Map wrapping, water flow, movement, soil nutrition and plant moisture |
 | `test_agents` | Agent interfaces, NEAT action coverage and a seeded evaluation in a separate process |
+| `test_neat_viewer` | Best-genome selection, legacy winners, inference-only playback and birth counts versus fitness |
 | `test_dqn` | Replay transitions, policy and target weights, wolf callbacks and frame stacking |
 | `test_rewards` | Reward window boundaries, CSV continuity, plotting and NEAT checkpoint restoration and branching |
 | `test_replay` | Repeatable growth with and without drawing to an off-screen surface |
@@ -34,11 +35,10 @@ Run `python -m benchmarks.work` separately for the [full performance regression 
 It checks operation counts and outcomes on all six 60-day workloads without
 timing thresholds. Use `python -m benchmarks.simulation` for local throughput.
 
-The worker test sends a genome, NEAT configuration and seed to a freshly spawned
-local process. It compares fitness with a local evaluation of the same job. The
-worker creates private Python and NumPy random streams for its world. Training uses the same
-starting seed for every genome in a generation and advances it each generation.
-This test covers serialization and process isolation on one machine.
+The worker test sends a genome, NEAT configuration and two world seeds to a
+freshly spawned process. It checks mean fitness and reward order against two
+independent local evaluations. The checkpoint test verifies that resumed
+generations use the original run's world schedule.
 
 The clean worker test starts a new interpreter and checks that random rollouts
 load neither graphics nor deep learning libraries. Viewer tests use dummy SDL

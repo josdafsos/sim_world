@@ -79,9 +79,31 @@ them. Use `--baseline candidate.json` to check against that file.
 
 ## Finding bottlenecks
 
-See the [observation and JIT results](observation_profile.md) for the latest
-profile and the [seed spreading results](seed_spread_profile.md) for the
-preceding measurements.
+### Live food and occupancy
+
+The [previous profile](observation_profile.md) identified repeated food checks
+in the observation loop. Tiles now index plant groups when vegetation changes.
+The standard cow reads group membership and the current occupant directly.
+This removes 259,578 calls to the food predicate on the 30×30 run. Each
+occupant read still counts as a tile lookup in the work benchmark.
+
+The [paired measurements](live_observations.json) use four 60-day random-cow
+trials per version and map with a separate two-day warm-up. The starting
+version alternates each round. Each value below is the median milliseconds
+per simulated day, before → after. Both versions use JIT and native seed spread.
+
+| Map | Observations | All creature turns | Whole simulation |
+| --- | ---: | ---: | ---: |
+| 30×30 | 6.32 → 4.54 | 9.03 → 7.06 | 11.88 → 9.74 |
+| 50×50 | 6.51 → 4.92 | 9.28 → 7.66 | 16.56 → 15.06 |
+| 100×100 | 6.96 → 4.83 | 10.00 → 7.59 | 45.94 → 40.81 |
+
+These are local measurements with a random policy. Total times also include
+variation in daily update costs. All trials matched the saved workloads and
+final states. A separate pass verified the observation byte streams and
+final random states against the [saved digests](observation_comparison.json).
+
+### Running the profiler
 
 ```sh
 python -m benchmarks.profile_simulation --json profile.json

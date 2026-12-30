@@ -12,7 +12,8 @@ class Animal(Creature):
     get_movement_difficulty = staticmethod(get_movement_difficulty_walk_swim)
 
     def has_food(self, tile):
-        raise NotImplementedError
+        """Plant diets use the tile index. Other diets can override this rule."""
+        return any(group in self.CONSUMABLE_FOOD_TYPES for group in tile.vegetation_groups)
 
     def _movement_frame(self, tiles):
         # Six self features, then food, movement, occupant ID and count per tile.
@@ -47,12 +48,16 @@ class Animal(Creature):
                    self.movement_points / self.MAX_MOVEMENT_POINTS,
                    self.species_cnt / self.MAX_SPECIES_CNT, self.species_cnt_change)
 
-        lookup = self.world.get_creature_on_tile
         food = self.has_food
+        # A cow normally searches for just one plant group. Resolve its diet
+        # once per frame, preserving custom diets and other species' food rules.
+        diet = self.CONSUMABLE_FOOD_TYPES
+        group = diet[0] if type(self).has_food is Animal.has_food and len(diet) == 1 else None
         for index, tile in zip(range(6, len(obs), 4), tiles):
-            if food(tile):
+            edible = group in tile.vegetation_groups if group is not None else food(tile)
+            if edible:
                 obs[index] = 1.0
-            other = lookup(tile)
+            other = tile.occupant
             if other is not None:
                 obs[index + 2] = other.CREATURE_NORMALIZED_ID
                 obs[index + 3] = other.species_cnt / other.MAX_SPECIES_CNT
@@ -94,12 +99,6 @@ class Cow(Animal):
                          texture,
                          verbose,
                          creature_to_copy)
-
-    def has_food(self, tile):
-        for plant in tile.vegetation_dict.values():
-            if plant.GROUP in self.CONSUMABLE_FOOD_TYPES:
-                return True
-        return False
 
 
 class Wolf(Animal):

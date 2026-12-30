@@ -37,19 +37,32 @@ def run(world):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent", choices=("dqn", "random"), default="dqn")
+    parser.add_argument("--agent", choices=("dqn", "random", "neat"), default="dqn")
+    parser.add_argument("--checkpoint", "--neat-checkpoint", metavar="PATH",
+                        help="Trusted NEAT population checkpoint or run folder (default latest)")
     parser.add_argument("--seed", type=int, help="World seed, also used by the random agent")
     parser.add_argument("--reward-window", type=int, default=DEFAULT_REWARD_WINDOW,
                         help="DQN transitions per CSV average (default 1000)")
     args = parser.parse_args()
     if args.reward_window < 1:
         parser.error("--reward-window must be positive")
+    if args.checkpoint is not None and args.agent != "neat":
+        parser.error("--checkpoint requires --agent neat")
+    if args.agent == "neat":
+        from agents.neat_checkpoint import load_best_cow, viewer_checkpoint
+
+        try:
+            path = viewer_checkpoint(args.checkpoint)
+            policy, genome = load_best_cow(path)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(f"NEAT cow from {path}, genome {genome.key}, saved fitness {genome.fitness}")
     try:
         world = Terrain((25, 25), screen=graphics.get_screen(), generation_method="consistent_random",
                         steps_to_reset_world=100_000, seed=args.seed)
         if args.agent == "random":
             policy = agents.RandomCow(world.rng)
-        else:
+        elif args.agent == "dqn":
             policy = agents.DQNCow(verbose=1,
                                    reward_window=args.reward_window,
                                    epsilon=(1.0, 0.075, 2_000_000),

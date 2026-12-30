@@ -24,8 +24,9 @@ class RandomCow(Agent):
 class NeatCow(EvolBaseClass):
     AGENT_NAME = "neat_cow"
 
-    def __init__(self, model, *, reward_sink=None):
-        super().__init__(creature_cls_or_operation_space=creatures.Cow, reward_sink=reward_sink)
+    def __init__(self, model, *, reward_sink=None, learning_enabled=True):
+        super().__init__(creature_cls_or_operation_space=creatures.Cow, reward_sink=reward_sink,
+                         learning_enabled=learning_enabled)
         self.model = model
 
     def _compute_reward(self, old_obs, new_obs, action, metadata):

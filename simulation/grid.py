@@ -48,7 +48,7 @@ class Tile:
     """One cell. The occupant points to a live stack, never a body or an unregistered copy."""
 
     __slots__ = (
-        "world", "in_map_position", "surround_tiles_dict", "occupant", "vegetation_dict",
+        "world", "in_map_position", "surround_tiles_dict", "occupant", "vegetation_dict", "vegetation_groups",
         "all_items_dict", "passive_items_dict", "_height_level", "water", "content_dict",
         "highest_content_type", "nutrition", "modifiers", "texture",
     )
@@ -73,6 +73,7 @@ class Tile:
         self.modifiers: list = []
         self.in_map_position: tuple[int, int] = in_map_position  # (row, col) indexes of the tile in the world
         self.vegetation_dict = {}
+        self.vegetation_groups = ()
         self.occupant = None
         self.nutrition = 0
 
@@ -148,6 +149,12 @@ class Tile:
             for soil, fraction in self.content_dict.items()
         )
 
+    def refresh_vegetation(self):
+        """Publish changes once, when a plant enters or leaves the tile."""
+        plants = self.vegetation_dict
+        self.vegetation_groups = tuple(p.GROUP for p in plants.values()) if plants else ()
+        self.world.update_vegetation_presence(self.in_map_position, float(bool(plants)))
+
     def has_vegetation(self, vegetation_list: tuple[str, ...]):
         """
         Searches for vegetation.TYPE, returns true if any from the input tuple is presented.
@@ -182,7 +189,7 @@ class Tile:
             return False
 
         del self.vegetation_dict[plant_key]
-        self.world.update_vegetation_presence(self.in_map_position, float(bool(self.vegetation_dict)))
+        self.refresh_vegetation()
         return True
 
     def has_meat(self) -> bool:

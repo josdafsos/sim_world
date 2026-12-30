@@ -84,7 +84,10 @@ class RewardTests(TestCase):
         population = neat.Population(config)
 
         # Real evolution and serialization with cheap, deterministic worker results.
+        schedules = []
+
         def results(evaluate, genomes):
+            schedules.append(evaluate.keywords["seeds"])
             for i, genome in enumerate(genomes):
                 yield 2 * i, [i, i]
 
@@ -92,7 +95,7 @@ class RewardTests(TestCase):
               patch("train_agents.multiprocessing.Pool") as pool,
               redirect_stdout(StringIO())):
             pool.return_value.__enter__.return_value.imap.side_effect = results
-            train_agents.train_neat_cow(generations=1, reward_window=5)
+            train_agents.train_neat_cow(generations=1, reward_window=5, worlds_per_generation=2)
             root = self.root / "neat_cow"
             first = train_agents.latest_checkpoint(root)
             self.assertEqual(first.name, "neat-checkpoint-1")
@@ -104,9 +107,12 @@ class RewardTests(TestCase):
             restored, log = train_agents.start_run(first, None)
             self.assertEqual(random.getstate(), rng)
             self.assertEqual(restored.generation, 1)
+            self.assertIsInstance(restored.config.world_seed, int)
             self.assertEqual(restored.best_genome.fitness, 6)
             self.assertEqual(log.state(), dict(steps=8, window=5, count=3, total=8))
             train_agents.train_neat_cow(resume="latest", generations=2, checkpoint_interval=1)
+            self.assertEqual(schedules, [train_agents.generation_seeds(restored.config.world_seed, i, 2)
+                                         for i in range(3)])
             self.assertTrue((first.parent / "neat-checkpoint-2").exists())
             self.assertTrue((first.parent / "neat-checkpoint-3").exists())
             rows = list(read_rewards(path))

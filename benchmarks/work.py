@@ -70,7 +70,14 @@ def count_work(world):
     plant_np.sum = counted(np.sum, "plant_sums", cells="plant_sum_cells")
     rng = getattr(world, "rng", random)
     plant_rng = SimpleNamespace(random=counted(rng.random, "plant_random_draws"), randint=rng.randint)
-    observe = counted(Cow.get_current_obs, "observations")
+    build_frame = counted(Cow.get_current_obs, "observations")
+
+    def observe(cow):
+        frame = build_frame(cow)
+        # Observations read each tile's occupant directly, outside counted_lookup.
+        counts["tile_lookups"] += (len(frame) - 6) // 4
+        return frame
+
     movement = counted(Cow.get_movement_difficulty, "movement_costs")
     kernel = getattr(world, "movement_frame", None)
 

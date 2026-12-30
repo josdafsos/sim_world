@@ -13,7 +13,7 @@ from simulation.rollout import Rollout
 from simulation.world import World
 from terrain import Terrain
 from tests.support import SimulationTest, empty_world
-from vegetation import Grass
+from vegetation import Cactus, Grass, Vegetation
 
 
 class ObservationTests(SimulationTest):
@@ -64,6 +64,32 @@ class ObservationTests(SimulationTest):
         self.assertEqual(self.observe()[11], downhill + 1)
         self.world.water_relative_height[target.in_map_position] = 0.1
         self.assertEqual(self.observe()[11], downhill + 2)
+
+    def test_food_index_handles_mixed_groups_evolution_and_death(self):
+        tile = self.cow.tile
+        Vegetation(tile)
+        self.assertEqual(self.cow.get_current_obs()[6], 0)
+        Grass(tile)
+        tile.highest_content_type = "sand"
+        with patch.object(self.world.rng, "random", return_value=0):
+            tile.vegetation_dict[Grass.TYPE]._evolve()
+        self.assertIn(Cactus.TYPE, tile.vegetation_dict)
+        self.assertEqual(self.cow.get_current_obs()[6], 1)
+        tile.vegetation_dict[Cactus.TYPE]._delete_plant()
+        self.assertEqual(self.cow.get_current_obs()[6], 0)
+        self.assertEqual(tile.vegetation_groups, (Vegetation.GROUP,))
+        self.assertTrue(self.world.vegetation_presence_map[tile.in_map_position])
+        self.cow.CONSUMABLE_FOOD_TYPES = (Grass.GROUP, Vegetation.GROUP)
+        self.assertEqual(self.cow.get_current_obs()[6], 1)
+
+    def test_restored_maps_index_live_food_and_count_direct_occupancy_reads(self):
+        snapshot, _ = read_map(30)
+        with scenario(snapshot, True) as (world, _):
+            for tile in world.flat_tiles:
+                self.assertEqual(tile.vegetation_groups, tuple(p.GROUP for p in tile.vegetation_dict.values()))
+            with count_work(world) as work:
+                world.creatures[0].get_current_obs()
+                self.assertEqual(work["tile_lookups"], 9)
 
     def test_neighbors_remain_live_and_frames_are_independent(self):
         target = self.cow.tile.get_surrounding_tile(1)[1]

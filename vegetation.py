@@ -98,7 +98,7 @@ class Vegetation:
                 return
             target = self.__class__(tile, texture=self.texture, must_be_planted=False)
             plants[self.TYPE] = target
-            tile.world.update_vegetation_presence(tile.in_map_position, 1.0)
+            tile.refresh_vegetation()
         if target.size < 0:
             target.size = self.MIN_NEW_PLANT_SIZE + self.rng.random() * 0.5
         # A full target still consumes the original population draw.
@@ -112,10 +112,9 @@ class Vegetation:
         """
         Deletion of the plant instance from corresponding tile
         """
-        if self.TYPE in self.tile.vegetation_dict:  # for some reason during evolution an error emerges here
+        if self.TYPE in self.tile.vegetation_dict:
             del self.tile.vegetation_dict[self.TYPE]
-        if not self.tile.vegetation_dict:  # checking if the tile is completely free of vegetation
-            self.tile.world.update_vegetation_presence(self.tile.in_map_position, 0.0)
+            self.tile.refresh_vegetation()
 
     def clear_dead_plants(self):
         # removing plants with size less than minimal required for life

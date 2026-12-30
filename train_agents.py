@@ -15,17 +15,45 @@ import neat
 
 import utils
 from agents.agents import NeatCow
+from agents.neat_checkpoint import latest_checkpoint
 from agents.rewards import DEFAULT_REWARD_WINDOW, HEADER, RewardLog, read_rewards
 from simulation.rollout import Rollout
 
 
+DEFAULT_WORLDS = 3
+
+
+def generation_seeds(world_seed, generation, count):
+    """Recreate one generation's distinct worlds without touching NEAT's RNG."""
+    rng = random.Random(f"{world_seed}:{generation}")
+    return tuple(rng.sample(range(2**32), count))
+
+
+def training_rollout(seed):
+    """Keep the training and reproduction diagnostics on the same workload."""
+    return Rollout(seed,
+                   size=(25, 25),
+                   steps=2000)
+
+
 def eval_genome(genome, config, seed=None, *, collect_rewards=False):
-    """Keep scalar fitness for standalone evaluations. Workers never write files."""
+    """Evaluate one world for standalone callers."""
+    return evaluate_worlds(genome, config, (seed,), collect_rewards=collect_rewards)
+
+
+def evaluate_worlds(genome, config, seeds, *, collect_rewards=False):
+    """Build the feed-forward network once and score independent worlds equally."""
+    if not seeds:
+        raise ValueError("Provide at least one world seed")
     network = neat.nn.FeedForwardNetwork.create(genome, config)
     rewards = array("d") if collect_rewards else None
-    policy = NeatCow(network, reward_sink=rewards.append if collect_rewards else None)
-    Rollout(seed, size=(25, 25)).run(policy)
-    return (policy.sum_reward, rewards) if collect_rewards else policy.sum_reward
+    total = 0
+    for seed in seeds:
+        policy = NeatCow(network, reward_sink=rewards.append if collect_rewards else None)
+        training_rollout(seed).run(policy)
+        total += policy.sum_reward
+    fitness = total / len(seeds)
+    return (fitness, rewards) if collect_rewards else fitness
 
 
 def new_population():
@@ -33,16 +61,6 @@ def new_population():
     config = neat.Config(neat.DefaultGenome, neat.DefaultReproduction, neat.DefaultSpeciesSet,
                          neat.DefaultStagnation, str(config_path))
     return neat.Population(config)
-
-
-def latest_checkpoint(folder):
-    files = (p for p in folder.rglob("neat-checkpoint-*")
-             if p.is_file() and p.name.split("-")[-1].isdigit())
-    latest = max(files, key=lambda p: (p.stat().st_mtime_ns, int(p.name.split("-")[-1])),
-                 default=None)
-    if latest is None:
-        raise FileNotFoundError(f"No NEAT population checkpoints in {folder}")
-    return latest
 
 
 def save_checkpoint(population, log, folder):
@@ -112,13 +130,25 @@ def start_run(resume, reward_window):
 
 
 def train_neat_cow(*, resume=None, generations=300, workers=None, checkpoint_interval=100,
-                   reward_window=None):
+                   reward_window=None, worlds_per_generation=None, world_seed=None):
     """Run additional generations. Only the coordinator writes training artifacts."""
     if generations < 1 or checkpoint_interval < 1 or (workers is not None and workers < 1):
         raise ValueError("generations, checkpoint_interval and workers must be positive")
+    if worlds_per_generation is not None and not 1 <= worlds_per_generation <= 2**32:
+        raise ValueError("worlds_per_generation must be between 1 and 2**32")
     population, log = start_run(resume, reward_window)
+    # NEAT serializes the config in each checkpoint. Older checkpoints have
+    # neither setting, so they start a new random schedule on first resume.
+    config = population.config
+    if world_seed is None:
+        world_seed = getattr(config, "world_seed", None)
+    config.world_seed = random.SystemRandom().getrandbits(64) if world_seed is None else world_seed
+    if worlds_per_generation is None:
+        worlds_per_generation = getattr(config, "worlds_per_generation", DEFAULT_WORLDS)
+    config.worlds_per_generation = worlds_per_generation
     folder = log.path.parent
     print(f"Training output: {folder}", flush=True)
+    print(f"World seed: {config.world_seed}, worlds per generation: {worlds_per_generation}", flush=True)
     population.add_reporter(neat.StdOutReporter(True))
     stats = neat.StatisticsReporter()
     population.add_reporter(stats)
@@ -132,8 +162,9 @@ def train_neat_cow(*, resume=None, generations=300, workers=None, checkpoint_int
             # Elites can be re-evaluated in place on the next world's seed.
             if population.best_genome is not None:
                 population.best_genome = deepcopy(population.best_genome)
-            seed = None if config.seed is None else config.seed + generation
-            evaluate = partial(eval_genome, config=config, seed=seed, collect_rewards=True)
+            seeds = generation_seeds(config.world_seed, generation, config.worlds_per_generation)
+            print(f"Generation {generation} world seeds: {seeds}", flush=True)
+            evaluate = partial(evaluate_worlds, config=config, seeds=seeds, collect_rewards=True)
             # Ordered results keep window boundaries independent of worker timing.
             results = pool.imap(evaluate, (genome for _, genome in genomes))
             for (_, genome), (fitness, rewards) in zip(genomes, results):
@@ -155,6 +186,10 @@ def main():
                         help="Continue the latest run, or supply a trusted checkpoint or run directory")
     parser.add_argument("--generations", type=int, default=300, help="Additional generations (default 300)")
     parser.add_argument("--workers", type=int, help="Parallel processes (default CPU count)")
+    parser.add_argument("--worlds-per-generation", "--worlds", type=int,
+                        help="Shared random worlds to average per genome (default 3 or saved count)")
+    parser.add_argument("--world-seed", type=int,
+                        help="Replay a world schedule (default random for new runs, saved on resume)")
     parser.add_argument("--checkpoint-interval", type=int, default=100, help="Generations per checkpoint")
     parser.add_argument("--reward-window", type=int, help="Transitions per average (default 1000 or saved window)")
     try:
