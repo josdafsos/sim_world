@@ -177,6 +177,30 @@ class ObservationTests(SimulationTest):
             self.assertEqual(self.agent.predict.call_args.args[0][6], 1)
             self.assertEqual(self.agent.learn.call_args.args[3]["species_cnt"], self.cow.species_cnt)
 
+    def test_scalar_actions_and_outcomes_only_after_each_decision(self):
+        self.agent.requires_next_observation = False
+        self.agent.reuse_observation_frames = True
+        self.agent.accepts_scalar_action = True
+        self.cow.set_agent(self.agent)
+        self.agent.predict.side_effect = [0, 1, 1]
+        self.cow.species_cnt_change = 1
+        with patch.object(self.cow, "_outcome", wraps=self.cow._outcome) as outcome:
+            self.cow.make_actions()
+            self.assertEqual(outcome.call_count, 2)
+        first, last = self.agent.learn.call_args_list
+        self.assertIsInstance(first.args[2], int)
+        self.assertEqual((first.args[2], last.args[2]), (0, 1))
+        self.assertEqual(first.args[3]["species_cnt_change"], 1)
+        self.assertEqual(last.args[3]["species_cnt_change"], 0)
+        self.assertIsNone(last.args[1])
+
+        self.agent.accepts_scalar_action = False
+        self.cow.set_agent(self.agent)
+        self.cow.make_actions()
+        action = self.agent.learn.call_args.args[2]
+        self.assertIsInstance(action, np.ndarray)
+        np.testing.assert_array_equal(action, [1])
+
     def test_opt_in_buffers_are_private_and_retain_both_sides_of_a_transition(self):
         self.agent.reuse_observation_frames = True
         self.cow.set_agent(self.agent)

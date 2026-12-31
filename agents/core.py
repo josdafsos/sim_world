@@ -12,6 +12,8 @@ class Agent:
     requires_next_observation = True
     # Opt in only when predict and learn release both frames after each transition.
     reuse_observation_frames = False
+    # Replay agents receive a separate one-element action array by default.
+    accepts_scalar_action = False
 
     def predict(self, obs) -> int:
         """Choose an index in the creature's discrete action space."""

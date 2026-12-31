@@ -21,21 +21,29 @@ class Rollout:
     jit: bool = DEFAULT_JIT
     reset_on_dead_world: bool = True
 
-    def run(self, policy=None, *, species=Cow, publish: Callable[[dict], None] | None = None,
-            frame_interval: int = 1) -> World:
-        """Create a fresh world and optionally publish frames at step boundaries."""
-        if self.steps < 0 or self.population < 0 or frame_interval < 1:
-            raise ValueError("Steps and population must be nonnegative and frame_interval positive")
-        world = World(self.size, seed=self.seed, jit=self.jit,
-                      reset_on_dead_world=self.reset_on_dead_world,
-                      generation_method=self.generation_method, steps_to_reset_world=10_000)
-        if self.population:
+    def create_world(self, policy=None, *, species=Cow, groups=None, factory=World) -> World:
+        """Build the same starting world for a worker or an interactive viewer."""
+        world = factory(self.size, seed=self.seed, jit=self.jit,
+                        reset_on_dead_world=self.reset_on_dead_world,
+                        generation_method=self.generation_method, steps_to_reset_world=10_000)
+        if groups is not None:
+            # Bind random policies to this world's own stream before spawning.
+            world.stack_groups = tuple(groups(world))
+            world.restore_stacks()
+        elif self.population:
             if policy is None:
                 if species is not Cow:
                     raise ValueError("Provide a policy for this species")
                 policy = RandomCow(world.rng)
             world.creatures_to_respawn = ((species, policy, self.population),)
+        return world
 
+    def run(self, policy=None, *, species=Cow, groups=None, publish: Callable[[dict], None] | None = None,
+            frame_interval: int = 1) -> World:
+        """Create a fresh world and optionally publish frames at step boundaries."""
+        if self.steps < 0 or self.population < 0 or frame_interval < 1:
+            raise ValueError("Steps and population must be nonnegative and frame_interval positive")
+        world = self.create_world(policy, species=species, groups=groups)
         if publish is None:
             world.multiple_steps(self.steps)
         else:

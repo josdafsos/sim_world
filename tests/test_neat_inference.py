@@ -41,9 +41,29 @@ class NeatInferenceTests(SimulationTest):
             np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
             np.testing.assert_array_equal(np.argmax(actual, axis=1), np.argmax(expected, axis=1))
             model.reset()
+            policy = NeatCow(model)
+            with patch.object(model, "activate", side_effect=AssertionError):
+                self.assertEqual([policy.predict(obs) for obs in inputs], np.argmax(expected, axis=1).tolist())
+            model.reset()
             np.testing.assert_allclose(model.activate(inputs[0]), expected[0])
             with self.assertRaises(ValueError):
                 model.activate(inputs[0, :-1])
+
+    def test_compiled_action_ties_legacy_clamping_and_shape_errors(self):
+        def network(outputs):
+            nodes = [(i, neat.activations.identity_activation, neat.aggregations.sum_aggregation,
+                      0., 1., [(-1, 1.)]) for i in range(outputs)]
+            return compile_network(neat.nn.FeedForwardNetwork([-1], list(range(outputs)), nodes))
+
+        model = network(3)
+        self.assertEqual(model.activate_action([0.75], 3), 0)
+        with self.assertRaisesRegex(ValueError, "outputs"):
+            model.activate_action([1.], 2)
+        with self.assertRaisesRegex(ValueError, "inputs"):
+            model.activate_action([], 3)
+        legacy = network(1)
+        for value, expected in [(-12., 0), (-1., 0), (0., 5), (0.25, 6), (1., 9), (12., 9)]:
+            self.assertEqual(legacy.activate_action([value], 10), expected)
 
     def test_custom_activations_and_aggregations_use_original_network(self):
         for activation, aggregation in ((lambda x: x * 2, neat.aggregations.sum_aggregation),

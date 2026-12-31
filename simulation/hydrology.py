@@ -4,6 +4,11 @@ import numpy as np
 
 import world_properties
 
+try:
+    from ._soil import erode
+except ImportError:
+    erode = None
+
 
 SHIFTS = ((0, -1), (0, 1), (-1, 0), (1, 0))
 
@@ -86,6 +91,17 @@ def _numpy_flow(world):
     return flow_difference, flow_out
 
 
+def _publish_soil(tile, height_change, dominant, nutrition, absorption):
+    """Keep live tile views and movement invalidation in sync with the batch."""
+    tile.height_level = max(0, min(1, tile.height_level + height_change))
+    tile.nutrition = nutrition
+    tile.highest_content_type = dominant
+    if not isinstance(tile.texture, str):
+        tile.texture = world_properties.soil_types[dominant]["color"]
+    tile.water.absorption_coeff = absorption
+    tile.world.update_absorbtion_coeff(tile.in_map_position, absorption)
+
+
 def step_water(world):
     """Apply flow and then erode the affected cells in deterministic order."""
     if world.water_flow is None:
@@ -102,6 +118,12 @@ def step_water(world):
     outgoing = flow_out.ravel()
     if world.erosion_targets is not None:
         sand, rock = world.erosion_targets(change, outgoing)
+        if erode is not None and change.dtype == np.float64:
+            if sand.size:
+                erode(world.flat_tiles, change, sand.tolist(), "sand", world_properties.soil_types, _publish_soil)
+            if rock.size:
+                erode(world.flat_tiles, change, rock.tolist(), "rock", world_properties.soil_types, _publish_soil)
+            return
     else:
         change *= 3e-4
         eroding = np.abs(change) > 1e-7

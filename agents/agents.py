@@ -2,7 +2,7 @@
 
 import random
 
-from agents.core import Agent, EvolBaseClass
+from agents.core import Agent, EvolBaseClass, MemoryFrameStack
 import creatures
 
 
@@ -12,21 +12,31 @@ def _cow_reward(metadata):
     return metadata["species_cnt_change"] - int(died)
 
 
-class RandomCow(Agent):
+class RandomAgent(Agent):
     def __init__(self, rng=None):
         self.rng = random if rng is None else rng
-        _, self.action_space = creatures.Cow.get_observation_action_spaces()
+        _, self.action_space = self.species.get_observation_action_spaces()
 
     def predict(self, obs) -> int:
         return self.rng.randint(0, self.action_space - 1)
 
 
-class NeatCow(EvolBaseClass):
-    AGENT_NAME = "neat_cow"
+class RandomCow(RandomAgent):
+    species = creatures.Cow
 
-    def __init__(self, model, *, reward_sink=None, learning_enabled=True):
-        super().__init__(creature_cls_or_operation_space=creatures.Cow, reward_sink=reward_sink,
-                         learning_enabled=learning_enabled)
+
+class RandomWolf(RandomAgent):
+    species = creatures.Wolf
+
+
+class NeatAgent(MemoryFrameStack, EvolBaseClass):
+    """Fitness belongs to the population member. Each stack owns its memory."""
+
+    DEFAULT_FRAMES = 1
+
+    def __init__(self, model, *, frame_stack=None, reward_sink=None, learning_enabled=True):
+        MemoryFrameStack.__init__(self, self.DEFAULT_FRAMES if frame_stack is None else frame_stack)
+        EvolBaseClass.__init__(self, self.species, reward_sink=reward_sink, learning_enabled=learning_enabled)
         self.model = model
 
     def for_stack(self):
@@ -35,12 +45,11 @@ class NeatCow(EvolBaseClass):
         model = stack_network(self.model)
         if model is self.model:
             return self
-        return NeatCow(model, learning_enabled=False)
-
-    def _compute_reward(self, old_obs, new_obs, action, metadata):
-        return _cow_reward(metadata)
+        return type(self)(model, frame_stack=self.get_memory_frame_stack_length(), learning_enabled=False)
 
     def predict(self, obs) -> int:
+        if hasattr(type(self.model), "activate_action"):
+            return self.model.activate_action(obs, self.action_space)
         outputs = self.model.activate(obs)
         if len(outputs) == 1:
             # Previously saved single-output genomes used tanh. Cover the full
@@ -50,6 +59,24 @@ class NeatCow(EvolBaseClass):
         if len(outputs) != self.action_space:
             raise ValueError(f"Expected {self.action_space} NEAT outputs, got {len(outputs)}")
         return max(range(self.action_space), key=outputs.__getitem__)
+
+
+class NeatCow(NeatAgent):
+    AGENT_NAME = "neat_cow"
+    species = creatures.Cow
+
+    def _compute_reward(self, old_obs, new_obs, action, metadata):
+        return _cow_reward(metadata)
+
+
+class NeatWolf(NeatAgent):
+    AGENT_NAME = "neat_wolf"
+    species = creatures.Wolf
+    DEFAULT_FRAMES = 5
+
+    def _compute_reward(self, old_obs, new_obs, action, metadata):
+        # Same population-change objective as DQNWolf. Splits are not births.
+        return metadata["species_cnt_change"]
 
 
 def __getattr__(name):

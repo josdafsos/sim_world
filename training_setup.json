@@ -1,0 +1,64 @@
+{
+  "train": "neat_wolf",
+  "world": {
+    "size": [25, 25],
+    "steps": 2000,
+    "generation_method": "consistent_random",
+    "reset_on_dead_world": true
+  },
+  "training": {
+    "generations": 1000,
+    "workers": null,
+    "worlds_per_generation": 3,
+    "world_seed": null,
+    "checkpoint_interval": 100,
+    "reward_window": 10000
+  },
+  "agents": {
+    "neat_wolf": {
+      "algorithm": "neat",
+      "creature": "wolf",
+      "config": "agents/config_neat_wolf",
+      "frame_stack": 5,
+      "stacks": 1,
+      "resume": null,
+      "checkpoint": "agents/neat_wolf",
+      "spawn": ["neat_cow"]
+    },
+    "neat_cow": {
+      "algorithm": "neat",
+      "creature": "cow",
+      "config": "agents/config_neat_cow",
+      "frame_stack": 1,
+      "stacks": 4,
+      "resume": null,
+      "checkpoint": "neat-checkpoint-100",
+      "on_missing_checkpoint": "random_cow",
+      "spawn": []
+    },
+    "dqn_cow": {
+      "algorithm": "dqn",
+      "creature": "cow",
+      "agent_version": "training_cow",
+      "stacks": 4,
+      "spawn": []
+    },
+    "dqn_wolf": {
+      "algorithm": "dqn",
+      "creature": "wolf",
+      "agent_version": "training_wolf",
+      "stacks": 1,
+      "spawn": ["neat_cow"]
+    },
+    "dqn_memory_wolf": {
+      "algorithm": "dqn",
+      "creature": "wolf",
+      "agent_version": "training_memory_wolf",
+      "frame_stack": 10,
+      "stacks": 1,
+      "spawn": ["neat_cow"]
+    },
+    "random_cow": {"algorithm": "random", "creature": "cow", "stacks": 4},
+    "random_wolf": {"algorithm": "random", "creature": "wolf", "stacks": 1}
+  }
+}

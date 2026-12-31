@@ -1,4 +1,5 @@
 import numpy as np
+from unittest import skipIf
 from unittest.mock import patch
 
 from tests.support import SimulationTest, empty_world
@@ -6,11 +7,61 @@ from tests.support import SimulationTest, empty_world
 from base_creatures import get_movement_difficulty_walk_swim
 from benchmarks.maps import encode, tiles
 from simulation.grid import _build_uncached_grid
+from simulation import hydrology
 from simulation.world import World
 from vegetation import Grass
+import world_properties
 
 
 class TerrainTests(SimulationTest):
+    @skipIf(hydrology.erode is None, "optional soil batches unavailable")
+    def test_native_soil_keeps_order_live_mappings_and_derived_values(self):
+        reference, actual = [World((1, 4), seed=21, jit=jit) for jit in (False, True)]
+        recipes = [
+            {"dirt": 0.4999999, "rock": 0.4999999, "sand": 0.0000002},
+            {"sand": 0.5, "dirt": 0.5},
+            {"rock": 1.0},
+            {"sand": 0.999999, "rock": 0.000001},
+        ]
+        for world in (reference, actual):
+            for tile, recipe in zip(world.flat_tiles, recipes):
+                tile.content_dict = recipe.copy()
+            world.flat_tiles[0].texture = "custom.png"
+            world.flat_tiles[1].height_level = 1.0
+            world.flat_tiles[3].height_level = 0.0
+            world._day_costs[0] = 1
+        retained = [tile.content_dict for tile in actual.flat_tiles]
+        for material, change in [("rock", np.array([-0.01, 0.01, -0.02, -0.2])),
+                                 ("sand", np.array([0.01, 0.1, -0.02, -0.01]))]:
+            for tile, delta in zip(reference.flat_tiles, change):
+                tile.change_height_and_content(delta, material)
+            hydrology.erode(actual.flat_tiles, change, list(range(4)), material,
+                            world_properties.soil_types, hydrology._publish_soil)
+            self.assertFalse(actual._day_costs)
+            np.testing.assert_array_equal(actual.height_mat, reference.height_mat)
+            np.testing.assert_array_equal(actual.absorbtion_coeff_mat, reference.absorbtion_coeff_mat)
+            np.testing.assert_array_equal(actual.plants.sand, reference.plants.sand)
+            for a, b, mapping in zip(actual.flat_tiles, reference.flat_tiles, retained):
+                self.assertIs(a.content_dict, mapping)
+                self.assertEqual(list(a.content_dict.items()), list(b.content_dict.items()))
+                self.assertEqual(a.nutrition, b.nutrition)
+                self.assertEqual(a.highest_content_type, b.highest_content_type)
+                self.assertEqual(a.texture, b.texture)
+                self.assertEqual(a.water.absorption_coeff, b.water.absorption_coeff)
+
+    @skipIf(hydrology.erode is None, "optional soil batches unavailable")
+    def test_soil_batch_rejects_bad_indices_and_propagates_publish_errors(self):
+        world = empty_world((1, 2))
+        def publish(*args):
+            raise RuntimeError("publish failed")
+
+        with self.assertRaises(ValueError):
+            hydrology.erode(world.flat_tiles, np.ones(1), [0], "sand", world_properties.soil_types, publish)
+        with self.assertRaises(IndexError):
+            hydrology.erode(world.flat_tiles, np.ones(2), [2], "sand", world_properties.soil_types, publish)
+        with self.assertRaisesRegex(RuntimeError, "publish failed"):
+            hydrology.erode(world.flat_tiles, np.ones(2), [0], "sand", world_properties.soil_types, publish)
+
     def test_erosion_partition_preserves_thresholds_and_row_major_order(self):
         from simulation.jit_water import erosion_targets
 

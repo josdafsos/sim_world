@@ -21,6 +21,7 @@ merge case in PowerShell with the local environment.
 | `test_population` | Turn timing, population conservation, casualties, food, decay, fresh observations and cactus-only resets |
 | `test_terrain` | Cached and uncached map generation, wrapping, exact compiled and NumPy water flow and erosion, movement, soil nutrition and plant moisture |
 | `test_agents` | Agent interfaces, NEAT action coverage and a seeded evaluation in a separate process |
+| `test_training_setup` | JSON selection, frozen prey, multi-species respawns, five-frame recurrent wolves and separate checkpoint histories |
 | `test_neat_inference` | Compiled and original outputs, custom function fallback, recurrent memory isolation, checkpoints and external executors |
 | `test_neat_viewer` | Best-genome selection, legacy winners, inference-only playback, training phase accounting and birth counts versus fitness |
 | `test_dqn` | Replay transitions, policy and target weights, wolf callbacks and frame stacking |

@@ -1,4 +1,5 @@
 from functools import partial
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -13,6 +14,8 @@ import utils
 from agents.agents import DQNCow, DQNMemoryWolf, DQNWolf
 from agents.base_agents import EmptyEnvironment
 from agents.rewards import read_rewards
+from agents.training_setup import DEFAULT_SETUP, load_setup
+from train_agents import train_dqn
 from creature_actions import EatAround, Move
 from creatures import Cow, Wolf
 
@@ -88,6 +91,28 @@ class DQNTests(SimulationTest):
             agent.learn(obs, obs, np.array([0]), {"species_cnt_change": 2, "species_cnt": 6})
             path = Path(utils.agents_folder) / species.AGENT_NAME / "test_rewards.csv"
             self.assertEqual(list(read_rewards(path)), [(1, 2)])
+
+    def test_json_dqn_training_and_frozen_opponent(self):
+        setup = json.loads(DEFAULT_SETUP.read_text())
+        setup["world"].update(steps=8, size=[7, 7])
+        setup["train"] = "dqn_cow"
+        setup["agents"]["dqn_cow"].update(stacks=1, spawn=["random_wolf"])
+        path = Path(utils.agents_folder) / "setup.json"
+        path.write_text(json.dumps(setup))
+        scenario, _ = load_setup(path)
+        small = partial(DQN, device="cpu", buffer_size=128)
+        with patch("agents.base_agents.DQN", small), patch("builtins.print"):
+            learner = train_dqn(scenario, generations=1, worlds_per_generation=1, world_seed=8)
+        self.assertGreater(learner.model.num_timesteps, 0)
+        self.assertTrue(Path(learner.model_path + ".zip").is_file())
+        setup["agents"]["neat_wolf"]["spawn"] = ["dqn_cow"]
+        path.write_text(json.dumps(setup))
+        opponent = load_setup(path, train="neat_wolf")[0].opponents[0]
+        frozen = opponent.policy(empty_world())
+        self.assertFalse(frozen.learning_enabled)
+        self.assertEqual(frozen.epsilon, 0)
+        self.assertIsNone(frozen.reward_log)
+        self.assertTrue(torch.equal(weights(frozen.model.q_net), weights(learner.model.q_net)))
 
     def test_death_is_recorded_as_a_negative_terminal_transition(self):
         agent = self.make_agent()

@@ -140,9 +140,10 @@ class Creature:
         self._controller = agent.for_stack() if hasattr(type(agent), "for_stack") else agent
         self._memory_frame_stack = 1
         self._needs_next_obs = getattr(agent, "requires_next_observation", True) is not False
+        self._scalar_action = getattr(agent, "accepts_scalar_action", False) is True
         self._observation_buffer = None
         self._decision_frames = None
-        if isinstance(agent, MemoryFrameStack):
+        if isinstance(agent, MemoryFrameStack) and agent.get_memory_frame_stack_length() > 1:
             self._needs_next_obs = True
             self._memory_frame_stack = agent.get_memory_frame_stack_length()
             self._observation_buffer = deque(maxlen=self._memory_frame_stack)
@@ -217,7 +218,8 @@ class Creature:
                 self._obs_metadata_dict = self._outcome()
             else:
                 self._update_obs()
-            self._agent.learn(old_obs, self.observation, np.array((action_idx,)), self._obs_metadata_dict)
+            learning_action = action_idx if self._scalar_action else np.array((action_idx,))
+            self._agent.learn(old_obs, self.observation, learning_action, self._obs_metadata_dict)
             self.species_cnt_change = 0
             has_done_action = True
             if finished:
@@ -286,7 +288,10 @@ class Creature:
             first, second = self._decision_frames
             # Keep old_obs intact until learn returns, including multi-action turns.
             self.observation = self.get_current_obs(second if self.observation is first else first)
-            self._obs_metadata_dict = self._outcome()
+            # A pre-decision refresh only feeds predict(). The outcome is
+            # recorded after the action, when learn() can consume it.
+            if not refresh:
+                self._obs_metadata_dict = self._outcome()
             return
         self._obs_metadata_dict = {}
         frame = self.get_current_obs()

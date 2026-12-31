@@ -21,6 +21,32 @@ camera, X and Z zoom, and C toggles drawing. Running `python main.py` without
 arguments selects the DQN policy with learning enabled. That mode can load and
 save model checkpoints. Use the random policy for a preview.
 
+### Watch trained wolves and cows together
+
+```sh
+python main.py --setup
+python main.py --setup training_setup.json --seed 42
+python main.py --setup --checkpoint agents/neat_wolf/<run>/neat-checkpoint-100
+```
+
+`--setup` uses [training_setup.json](training_setup.json) by default. The
+viewer loads the agent named by `train` and every agent in its `spawn`
+list with learning disabled. The supplied setup shows one five-frame
+recurrent wolf stack and four cow stacks. Playback starts paused before
+the first turn. Press **P** to play or **Space** to advance or pause.
+The viewer runs until closed, independent of the training step budget.
+
+Each NEAT entry uses its `checkpoint` file or the newest saved population
+checkpoint under that directory. The wolf defaults to `agents/neat_wolf`
+and the cow to `neat-checkpoint-100`. The console prints both genome IDs
+and saved fitness values. Use `--checkpoint` to override only the primary
+agent for this session. JSON paths are relative to the setup file.
+
+Playback requires both trained checkpoints, even when training allows a
+random fallback. A rewards CSV alone cannot restore a policy. The viewer
+ignores `resume`, writes no training data and restores the same frozen
+policies after world resets. Only load trusted checkpoints.
+
 ### Watch a trained NEAT cow
 
 ```sh
@@ -62,20 +88,25 @@ stack deaths.
 
 ## Accelerate seed spreading
 
-Seed spreading automatically uses the native batch when available. Run this
-from the repository root in each worker's environment to build or update the
-optional CPython extension.
+Seed spreading and soil erosion automatically use native batches when
+available. Run this from the repository root in each worker's environment
+to build or update both optional CPython extensions.
 
 ```sh
 python build_seed_trials.py
 ```
 
 The build requires NumPy, setuptools, Python development headers and a C compiler
-compatible with the interpreter. Restart running workers after building. The
-extension loads automatically on the next import. Build it on each target
-platform and Python version. The generated binary stays out of version control.
+compatible with the interpreter. Restart running workers after building.
+Build on each target platform and Python version. The generated binaries
+stay out of version control.
 
-The extension takes a day's surviving plant indices in one call. Rebuild
+The soil extension updates each group of eroding tiles in order. It reads
+live soil fractions and updates the same dictionaries, including changes in
+the dominant material. The Python path remains available without the
+extension or with `jit=False`.
+
+The seed extension takes a day's surviving plant indices in one call. Rebuild
 older installations for indexed seed trials and native population sampling.
 Seeded worlds share a private MT19937 stream between native trials and Python
 code, initialized from Python's seed and compatible with its RNG state.
@@ -169,8 +200,10 @@ allows `learn` to receive `new_obs=None` at that boundary. The next decision
 always reads current values. NEAT training also sets `reuse_observation_frames`
 to alternate two private buffers per stack. The old and new frames remain
 distinct through `learn`. Only enable reuse for policies that release both
-frames after that call. Other policies default to full transitions with
-independent arrays. Frame stacking always preserves every frame.
+frames after that call. Training also opts into `accepts_scalar_action` so
+`learn` receives the integer action directly. Other policies default to
+full transitions with independent arrays, including a one-element action
+array. Frame stacking always preserves every frame.
 
 ## Track learning progress
 
@@ -185,6 +218,7 @@ The random policy and DQN inference with learning disabled produce no log.
 | Interactive DQN cow | `agents/dqn_cow/refactored_cow_rewards.csv` |
 | Other DQN models | `agents/<agent_name>/<agent_version>_rewards.csv` |
 | NEAT cow population | `agents/neat_cow/<run>/rewards.csv` |
+| NEAT wolf population | `agents/neat_wolf/<run>/rewards.csv` |
 
 Use `python main.py --reward-window 500` or pass `reward_window=500` to a
 DQN agent. A model save includes the unfinished window. If the CSV is newer
@@ -197,40 +231,91 @@ Use `--output` to save a figure on a headless machine.
 ```sh
 python plot_rewards.py agents/dqn_cow/refactored_cow_rewards.csv
 python plot_rewards.py agents/neat_cow --output neat-progress.png
+python plot_rewards.py agents/neat_wolf --output neat-progress.png
 python plot_rewards.py agents/dqn_cow agents/neat_cow --output comparison.png
 ```
 
+## Configure training
+
+Run `python train_agents.py` to use [training_setup.json](training_setup.json).
+The supplied setup trains a **recurrent NEAT wolf with five observation
+frames** against four stacks of frozen NEAT cows. Each wolf decision uses
+the current frame and four previous decisions, oldest first, with zero
+padding at spawn. Each frame has 42 values. The [wolf network](agents/config_neat_wolf)
+therefore has 210 inputs and 26 actions. It uses the DQN wolf reward of
+population change from births and deaths. There is no separate bonus for
+attacking a cow. Only wolf transitions count toward the wolf's fitness and CSV.
+
+The cow opponent uses the best evaluated genome from `neat-checkpoint-100`.
+The coordinator loads it once and sends the winner and its network
+configuration to workers. The original population and logs stay unchanged.
+Checkpoints are local artifacts. If this file is absent, the configured
+`on_missing_checkpoint` prints a warning and selects random cows. Remove
+that field to require the trained opponent. Only load trusted model files.
+
+| JSON field | Meaning |
+| --- | --- |
+| `train` | One named NEAT or DQN learner from `agents` |
+| `agents.<name>.spawn` | Names of fixed opponents for that learner. Only the selected learner's list is used |
+| `algorithm`, `creature` | `neat`, `dqn` or `random` controlling `cow` or `wolf`. Random policies are opponents only |
+| `stacks` | Minimum number of live stacks for that policy. Each new stack starts with five animals |
+| `frame_stack` | Number of frames per decision. Match NEAT `num_inputs` to 42 times this count |
+| `config` | NEAT configuration for a new population, including `feed_forward`, topology and mutation settings |
+| `checkpoint` | Frozen NEAT opponent's population file or directory. A directory selects its latest checkpoint |
+| `resume` | NEAT learner's population file, run directory, `"latest"` or `null` for a new population |
+| `agent_version` | DQN model name under its agent folder. Fixed opponents require an existing model |
+| `world` | Map size, steps per rollout, generation method and dead-world reset setting |
+| `training` | Generations, workers, worlds per generation, seed, checkpoint interval and reward window |
+
+JSON paths are relative to the setup file. The learner spawns first,
+followed by its opponents in list order. All groups spawn before the first
+turn and after resets. The population monitor replenishes missing stacks
+on its usual schedule. To mix random and trained prey, set the wolf's
+`spawn` to `["neat_cow", "random_cow"]` and adjust both stack counts.
+
 ## Training workers
 
-Start a fresh NEAT cow population, continue the latest checkpoint, or supply
-a specific checkpoint file or run directory. Only load trusted checkpoints,
-which contain pickled Python objects.
+Command-line options override the JSON for a single run. The first example
+uses short worlds for a quick check. To resume, use the same setup and
+opponents as the original run. The population checkpoint supplies the
+network configuration. JSON or command-line values for the world count
+and reward window take precedence over checkpoint defaults.
 
 ```sh
-python train_agents.py --generations 50 --checkpoint-interval 10 --reward-window 1000
-python train_agents.py --recurrent --workers 4 --generations 50
+python train_agents.py --generations 1 --workers 2 --worlds 1 --steps 50
+python train_agents.py --setup training_setup.json --generations 50 --checkpoint-interval 10
 python train_agents.py --resume --generations 50
-python train_agents.py --resume neat-checkpoint-100 --generations 20
+python train_agents.py --train neat_cow --resume neat-checkpoint-100 --generations 20
+python train_agents.py --train dqn_wolf --generations 1 --workers 1
 ```
 
-Each new run prints its timestamped directory under `agents/neat_cow/`.
+Online DQN training uses a single learner across successive worlds. A
+generation is one round of the configured worlds. The learner loads its
+existing model by version or starts a new one and saves at checkpoint
+boundaries and on completion. The memory DQN wolf uses ten frames.
+
+Each new NEAT run prints its timestamped directory under `agents/neat_wolf/`
+or `agents/neat_cow/`.
 The defaults are 300 additional generations, a checkpoint every 100
 generations and one worker per CPU. Use `--workers` to set the process count.
 A normal finish also writes a final `neat-checkpoint-N` and the winning genome
 in `winner-feedforward.pickle` or `winner-recurrent.pickle`. Use the population checkpoint to continue
 evolution. Its suffix is the next generation to evaluate.
 
-New populations default to feed-forward networks. Pass `--recurrent` for a new
-population that allows feedback connections. Resume and playback read the
+New wolves use recurrent connections. The [cow configuration](agents/config_neat_cow)
+defaults to feed-forward networks. Pass `--recurrent` to enable feedback
+for a new cow population. Resume and playback read the
 network type from the checkpoint, so omit the flag when resuming. Each stack
 keeps its own recurrent state across decisions. New stacks, including splits
 and respawns, start with zero memory. All stacks still contribute to fitness.
 
-Both modes use [the cow configuration](agents/config_neat_cow) for new runs.
+Edit the selected agent's NEAT configuration to tune evolution.
 Adjust `activation_options`, `activation_mutate_rate`, `weight_mutate_rate`,
 `node_add_prob` and `conn_add_prob` there. The compiled evaluator supports
-sum aggregation with tanh, sigmoid, ReLU and identity. Networks using other
-functions automatically use the original neat-python evaluator.
+sum aggregation with tanh, sigmoid, ReLU and identity. It selects the action
+inside the activation kernel, keeping the first maximum on ties. The public
+`activate` method still returns all outputs. Networks using other functions
+automatically use the original neat-python evaluator.
 
 The latest run resumes in place, including the saved averaging window and
 partial sum. Selecting an older checkpoint creates a new run with the matching
@@ -245,6 +330,7 @@ rollouts per genome. Use `--worlds 1` for a single changing world, or
 `--worlds 5` for a five-world average.
 
 At 2,000 steps per rollout, the default evaluates 6,000 steps per genome.
+The existing cow benchmark is independent of the training JSON.
 Run `python -m benchmarks.profile_training --training-only` to separate world setup,
 vegetation, water, observations, actions and policy costs. Add `--checkpoint PATH`
 to measure the winner from a trusted run. See the [simulation profile](benchmarks/training_phases.md),
@@ -265,16 +351,21 @@ The curve measures population-wide reward per transition.
 
 The CLI uses a local process pool. Python callers can supply an executor
 whose `map(function, iterable)` returns results in input order. The caller
-manages worker count and shutdown. A cluster with an existing
+manages worker count and shutdown. Frozen NEAT opponents travel with the
+job. If you select a frozen DQN opponent, place the same saved model under
+its agent folder on each worker. A cluster with an existing
 [Dask client](https://distributed.dask.org/en/stable/api.html#distributed.Client.get_executor)
 can use its concurrent.futures adapter.
 
 ```python
-from train_agents import train_neat_cow
+from agents.training_setup import load_setup
+from train_agents import train_neat
 
 def train_on_cluster(client):
     with client.get_executor() as executor:
-        return train_neat_cow(generations=50, recurrent=True, executor=executor)
+        scenario, options = load_setup()
+        options.pop("workers", None)
+        return train_neat(scenario=scenario, executor=executor, **options)
 ```
 
 Install the same project and dependencies on each worker. Workers evaluate

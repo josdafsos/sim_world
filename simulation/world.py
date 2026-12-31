@@ -43,6 +43,7 @@ class World:
         self.reset_on_dead_world = reset_on_dead_world
         self.steps_to_reset_world = steps_to_reset_world
         self.creatures_to_respawn = creatures_to_respawn
+        self.stack_groups = ()
         self.movement_frame = None
         self.water_flow = None
         self.erosion_targets = None
@@ -88,6 +89,16 @@ class World:
         self.observation_grid = self._observation_grid_type(self.map_size) if self._observation_grid_type else None
         self.terrain_map = build_grid(self)
         self.flat_tiles = tuple(tile for row in self.terrain_map for tile in row)
+        self.restore_stacks()
+
+    def restore_stacks(self):
+        """Fill each configured policy's minimum stack count, including after reset."""
+        for species, policy, minimum in self.stack_groups:
+            count = sum(type(c) is species and c._agent is policy for c in self.creatures)
+            for _ in range(minimum - count):
+                if len(self.creatures) == len(self.flat_tiles):
+                    return
+                self.add_creature(species(policy))
 
     def step(self):
         """Advance one creature turn or one daily environment update."""
@@ -226,6 +237,7 @@ class World:
             self.reset()
             return
 
+        self.restore_stacks()
         if self.creatures_to_respawn:
             counts = {}
             for creature in self.creatures:

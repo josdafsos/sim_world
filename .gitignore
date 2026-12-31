@@ -3,6 +3,7 @@
 /agents/dqn_wolf/
 /agents/dqn_memory_wolf/
 /agents/neat_cow/
+/agents/neat_wolf/
 
 # Legacy checkpoints, reward logs and local plots
 /neat-checkpoint*

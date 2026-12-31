@@ -150,6 +150,10 @@ class DQNBaseClass(Agent, Observable):
             print("New model was generated for ", self.AGENT_NAME)
             print(self.model.policy)
 
+    def save(self):
+        """Persist the online learner and its reward window at a run boundary."""
+        self._save_model()
+
     def _save_model(self):
         if self.verbose > 0:
             if self.sum_steps != 0:
@@ -186,7 +190,7 @@ class DQNBaseClass(Agent, Observable):
         raise NotImplementedError
 
     def predict(self, obs) -> int:
-        if random.random() < self.epsilon:
+        if self.epsilon > 0 and random.random() < self.epsilon:
             action_idx = random.randint(0, self.action_space-1)
         else:
             action_idx, _ = self.model.predict(obs, deterministic=True)

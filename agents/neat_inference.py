@@ -13,7 +13,7 @@ _ACTIVATIONS = (activations.tanh_activation, activations.sigmoid_activation,
 _tanh, _sigmoid, _relu, _identity = (njit(inline="always")(fn) for fn in _ACTIVATIONS)
 
 
-@njit(cache=True)
+@njit(inline="always")
 def _activate(inputs, previous, current, nodes, offsets, sources, weights, biases, responses, kinds):
     for i in range(len(inputs)):
         previous[i] = inputs[i]
@@ -31,6 +31,27 @@ def _activate(inputs, previous, current, nodes, offsets, sources, weights, biase
             current[target] = _relu(value)
         else:
             current[target] = _identity(value)
+
+
+@njit(cache=True)
+def _advance(inputs, previous, current, outputs, actions, nodes, offsets, sources, weights, biases, responses, kinds):
+    _activate(inputs, previous, current, nodes, offsets, sources, weights, biases, responses, kinds)
+    if not actions:  # Public activate() reads all the values from the new buffer.
+        return 0
+    start = len(inputs)
+    if outputs == 1:
+        # Legacy single-output policies scale a tanh value to an action index.
+        scaled = (current[start] + 1) * actions / 2
+        if np.isnan(scaled):
+            raise ValueError("Cannot convert a NaN NEAT output to an action")
+        if np.isinf(scaled):
+            raise OverflowError("Cannot convert an infinite NEAT output to an action")
+        return int(max(0., min(actions - 1., scaled)))
+    best = 0
+    for i in range(1, outputs):
+        if current[start + i] > current[start + best]:
+            best = i  # Python max keeps the first output on ties.
+    return best
 
 
 class CompiledNetwork:
@@ -53,12 +74,21 @@ class CompiledNetwork:
         self.previous.fill(0)
         self.current.fill(0)
 
-    def activate(self, inputs):
+    def _step(self, inputs, actions):
         inputs = np.asarray(inputs, dtype=np.float64)
         if inputs.shape != (self.n_inputs,):
             raise ValueError(f"Expected {self.n_inputs} NEAT inputs, got shape {inputs.shape}")
-        _activate(inputs, self.previous, self.current, *self.plan)
+        index = _advance(inputs, self.previous, self.current, self.n_outputs, actions, *self.plan)
         self.previous, self.current = self.current, self.previous
+        return index
+
+    def activate_action(self, inputs, actions):
+        if self.n_outputs != actions and self.n_outputs != 1:
+            raise ValueError(f"Expected {actions} NEAT outputs, got {self.n_outputs}")
+        return self._step(inputs, actions)
+
+    def activate(self, inputs):
+        self._step(inputs, 0)
         return self.previous[self.n_inputs:self.n_inputs + self.n_outputs].tolist()
 
 

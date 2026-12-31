@@ -102,7 +102,10 @@ them. Use `--baseline candidate.json` to check against that file.
 
 ## Finding bottlenecks
 
-The [latest comparison](native_batches.md) covers erosion detection, indexed
+The [latest comparison](turns_and_soil.md) covers compiled NEAT action
+selection, per-turn allocations and batched soil updates.
+
+The [native batch comparison](native_batches.md) covers erosion detection, indexed
 seed trials and direct random sampling inside compiled growth batches.
 
 The [previous comparison](fused_growth.md) measures moisture sampling in the growth
