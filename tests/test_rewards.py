@@ -59,8 +59,21 @@ class RewardTests(TestCase):
             with self.assertRaisesRegex(ValueError, "No complete"):
                 plot_rewards([self.root], output)
             log.extend([1, 3, 5, 7])
-            plot_rewards([self.root], output)
-        self.assertEqual(output.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            with patch("plotly.graph_objects.Figure.write_image") as export:
+                plot_rewards([self.root], output)
+            self.assertEqual(export.call_args.args[0], output)
+            self.assertTrue(output.parent.is_dir())
+
+    def test_plotly_html_contains_series_and_does_not_open_browser(self):
+        log = RewardLog(self.root / "rewards.csv", 2)
+        log.extend([1, 3, 5, 7])
+        output = self.root / "progress.html"
+        with patch("plotly.graph_objects.Figure.show") as show:
+            figure = plot_rewards([self.root], output)
+        show.assert_not_called()
+        self.assertEqual(tuple(figure.data[0].x), (2, 4))
+        self.assertEqual(tuple(figure.data[0].y), (2, 6))
+        self.assertIn("Plotly.newPlot", output.read_text(encoding="utf-8"))
 
     def test_legacy_checkpoint_starts_new_log_under_agent_folder(self):
         config = neat_config()
@@ -77,7 +90,28 @@ class RewardTests(TestCase):
         self.assertEqual(log.window, 1000)
         self.assertTrue(path.is_file())
 
-    def test_neat_checkpoint_resumes_exact_window_and_branches_older_runs(self):
+    def test_new_versions_are_numeric_and_resume_reuses_legacy_folder_without_csv(self):
+        root = self.root / "neat_cow"
+        legacy = root / "20261231-123456-123456"
+        legacy.mkdir(parents=True)
+        (root / "2").mkdir()
+        config = neat_config()
+        config.pop_size = 4
+        population = neat.Population(config)
+        with (redirect_stdout(StringIO()),
+              patch.object(train_agents, "new_population", return_value=population)):
+            _, new = train_agents.start_run(None, None)
+            self.assertEqual(new.path.parent, root / "3")
+            neat.Checkpointer(1, filename_prefix=str(legacy / "neat-checkpoint-")).save_checkpoint(
+                config, population.population, population.species, 10)
+            _, restored = train_agents.start_run(legacy.name, None)
+            self.assertEqual(restored.path.parent, legacy)
+            neat.Checkpointer(1, filename_prefix=str(root / "neat-checkpoint-")).save_checkpoint(
+                config, population.population, population.species, 5)
+            _, restored = train_agents.start_run("neat-checkpoint-5", None)
+            self.assertEqual(restored.path.parent, root)
+
+    def test_neat_checkpoint_resumes_in_same_version_and_preserves_later_history(self):
         config = neat_config()
         config.pop_size = 4
         config.species_set_config.compatibility_threshold = 100.0
@@ -99,6 +133,7 @@ class RewardTests(TestCase):
             root = self.root / "neat_cow"
             first = train_agents.latest_checkpoint(root)
             self.assertEqual(first.name, "neat-checkpoint-1")
+            self.assertEqual(first.parent.name, "1")
             path = first.parent / "rewards.csv"
             self.assertTrue((first.parent / "winner-feedforward.pickle").exists())
             self.assertEqual(list(read_rewards(path)), [(5, 0.8)])
@@ -118,7 +153,10 @@ class RewardTests(TestCase):
             rows = list(read_rewards(path))
             self.assertEqual(rows[:2], [(5, 0.8), (10, 1.6)])
             self.assertEqual([x for x, _ in rows], [5, 10, 15, 20])
-            _, branch = train_agents.start_run(first, None)
-            self.assertNotEqual(branch.path.parent, first.parent)
-            self.assertEqual(list(read_rewards(branch.path)), rows[:1])
-            self.assertEqual(list(read_rewards(path)), rows)
+            _, rewind = train_agents.start_run(first.name, None)
+            self.assertEqual(rewind.path, path)
+            self.assertEqual(list(read_rewards(path)), rows[:1])
+            archive = first.parent / "history" / "1"
+            self.assertEqual(list(read_rewards(archive / "rewards.csv.bak")), rows)
+            self.assertTrue((archive / "neat-checkpoint-3.bak").is_file())
+            self.assertEqual(train_agents.latest_checkpoint(root), first)

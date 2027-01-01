@@ -4,7 +4,6 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import replace
 import hashlib
-from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
@@ -104,7 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("--reference", action="store_true", help="Use neat-python's original activation loop")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--recurrent", action="store_true", help="Profile recurrent networks")
-    group.add_argument("--checkpoint", type=Path, help="Profile the winner of a trusted checkpoint or run")
+    group.add_argument("--checkpoint", help="Profile the winner of a trusted checkpoint or run")
     parser.add_argument("--training-only", action="store_true", help="Only measure three 2,000-step worlds")
     add_json_argument(parser)
     args = parser.parse_args()

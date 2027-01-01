@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 from tests.support import SimulationTest, empty_world
 
 from agents.core import Agent
-from creature_actions import Eat, Move, Split
+from creature_actions import Eat, EatAround, Move, Split
 from creatures import Cow, Wolf
 from tile_items import DeadBody
 from vegetation import Cactus, Grass
@@ -163,12 +163,48 @@ class PopulationTests(SimulationTest):
         self.assertLess(self.cow.movement_points, self.cow.MAX_MOVEMENT_POINTS)
 
     def test_decaying_one_body_does_not_skip_the_next_tile(self):
-        for pos in [(0, 0), (0, 1)]:
-            self.world.get_tile_by_index(pos).add_dead_creature(1, self.cow)
+        with patch.object(Cow, "DAYS_TO_BODY_BE_ROTTEN", 1):
+            for pos in [(0, 0), (0, 1)]:
+                self.world.get_tile_by_index(pos).add_dead_creature(1, self.cow)
         self.world.current_time_hours = 24
-        with patch("tile_items.WorldProperties.body_disappear_chance", 1.0):
-            self.world.step()
+        self.world.step()
         self.assertEqual(len(self.world.items_step_list), 0)
+
+    def test_wolf_can_eat_old_meat_until_the_25th_daily_update(self):
+        tile = self.cow.tile
+        tile.add_dead_creature(2, self.cow)
+        for _ in range(24):
+            self.world.current_time_hours = 24
+            self.world.step()
+        self.assertTrue(tile.has_meat())
+        wolf = Wolf(self.agent)
+        self.world.add_creature(wolf, (3, 4))
+        wolf.current_food = 1
+        EatAround(wolf).make_action(EatAround.TILE_POS_ACTION_MAPPING.index((0, -1)), False)
+        self.assertEqual(wolf.current_food, 6)
+        self.assertEqual(tile.all_items_dict[DeadBody.TYPE].dead_cnt, 1)
+        self.world.current_time_hours = 24
+        self.world.step()
+        self.assertFalse(tile.has_meat())
+
+    def test_mixed_casualties_expire_independently_on_the_same_tile(self):
+        tile = self.cow.tile
+        tile.add_dead_creature(2, self.cow)
+        body = tile.all_items_dict[DeadBody.TYPE]
+        body.step()
+        with patch.object(Wolf, "DAYS_TO_BODY_BE_ROTTEN", 2):
+            tile.add_dead_creature(3, Wolf(self.agent))
+        tile.add_dead_creature(1, self.cow)
+        body.erase_dead_creature(1)
+        body.step()
+        self.assertEqual(body.dead_cnt, 5)
+        body.step()
+        self.assertEqual(body.dead_cnt, 2)
+        for _ in range(22):
+            body.step()
+        self.assertEqual(body.dead_cnt, 1)
+        body.step()
+        self.assertFalse(tile.has_meat())
 
     def test_agent_sees_food_that_appeared_between_turns(self):
         self.agent.predict.return_value = 1  # sleep

@@ -3,7 +3,11 @@
 import argparse
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
+
+if __name__ in ("__main__", "__mp_main__"):
+    from build_seed_trials import ensure_extensions
+
+    ensure_extensions(worker=__name__ == "__mp_main__")
 
 import pygame
 
@@ -47,7 +51,7 @@ def setup_world(path=None, *, seed=None, checkpoint=None):
     if checkpoint is not None:
         if spec.algorithm != "neat":
             raise ValueError("--checkpoint requires a NEAT agent selected in the setup")
-        spec = replace(spec, checkpoint=str(Path(checkpoint).resolve()))
+        spec = replace(spec, checkpoint=checkpoint)
     primary = Opponent.prepare(spec)
     job = replace(scenario.rollout, seed=options.get("world_seed") if seed is None else seed)
     return job.create_world(factory=partial(Terrain, screen=graphics.get_screen()),

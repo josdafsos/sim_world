@@ -22,8 +22,8 @@
       "frame_stack": 5,
       "stacks": 1,
       "resume": null,
-      "checkpoint": "agents/neat_wolf",
-      "spawn": ["neat_cow"]
+      "checkpoint": "latest",
+      "spawn": ["random_cow"]
     },
     "neat_cow": {
       "algorithm": "neat",

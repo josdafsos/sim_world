@@ -6,18 +6,22 @@ from contextlib import nullcontext
 from copy import copy, deepcopy
 import csv
 from dataclasses import replace
-from datetime import datetime
 from functools import partial
 import multiprocessing
 from pathlib import Path
 import pickle
 import random
+from shutil import copy2
+
+if __name__ in ("__main__", "__mp_main__"):
+    from build_seed_trials import ensure_extensions
+
+    ensure_extensions(worker=__name__ == "__mp_main__")
 
 import neat
 
-import utils
 from agents.agents import NeatCow
-from agents.neat_checkpoint import latest_checkpoint, validate_network
+from agents.neat_checkpoint import agent_folder, checkpoint_location, latest_checkpoint, validate_network
 from agents.neat_inference import build_network
 from agents.rewards import DEFAULT_REWARD_WINDOW, HEADER, RewardLog, read_rewards
 from agents.training_setup import DEFAULT_SETUP, NEAT, load_setup
@@ -105,17 +109,57 @@ def save_checkpoint(population, log, folder):
         del config.training_state
 
 
+def _new_version(root):
+    """Reserve a short, per-agent version even if two jobs start together."""
+    root.mkdir(exist_ok=True, parents=True)
+    number = max((int(p.name) for p in root.iterdir() if p.is_dir() and p.name.isdigit()), default=0) + 1
+    while True:
+        folder = root / str(number)
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            number += 1
+
+
+def _restore_history(folder, generation, state):
+    """Keep the live run in place and preserve any later trajectory before a rewind."""
+    path = folder / "rewards.csv"
+    history = list(read_rewards(path)) if state and path.is_file() else []
+    ahead = history and history[-1][0] > state["steps"]
+    later = [p for p in folder.glob("neat-checkpoint-*") if p.is_file()
+             and p.name.removeprefix("neat-checkpoint-").isdigit()
+             and int(p.name.split("-")[-1]) > generation]
+    if not later and not ahead:
+        return
+    archive = _new_version(folder / "history")
+    print(f"Preserving later training data in {archive}")
+    if path.is_file():
+        copy2(path, archive / "rewards.csv.bak")
+    for winner in folder.glob("winner-*.pickle"):
+        copy2(winner, archive / (winner.name + ".bak"))
+    for checkpoint in later:
+        checkpoint.rename(archive / (checkpoint.name + ".bak"))
+    if ahead:
+        pending = folder / ".pending-rewards.csv"
+        with pending.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(HEADER)
+            writer.writerows(row for row in history if row[0] <= state["steps"])
+        pending.replace(path)
+
+
 def start_run(resume, reward_window, *, recurrent=False, spec=None):
     agent_type = NEAT[spec.creature] if spec else NeatCow
-    root = Path(utils.agents_folder).resolve() / agent_type.AGENT_NAME
-    source = None
+    root = agent_folder(agent_type.species)
+    folder = None
     state = None
     if resume is None:
         population = new_population(recurrent=recurrent, spec=spec)
     else:
         if recurrent:
             raise ValueError("Resume uses the network type saved in the checkpoint. Omit --recurrent.")
-        path = root if resume == "latest" else Path(resume).resolve()
+        path = checkpoint_location(resume, species=agent_type.species)
         checkpoint = latest_checkpoint(path) if path.is_dir() or resume == "latest" else path
         if checkpoint.name in ("winner-feedforward.pickle", "winner-recurrent.pickle"):
             raise ValueError("Use the run directory to resume its population checkpoint")
@@ -128,30 +172,20 @@ def start_run(resume, reward_window, *, recurrent=False, spec=None):
             population.best_genome = saved["best"]
             # Population.__init__ reseeds from config during restoration.
             random.setstate(saved["rng"])
-            source = checkpoint.parent / "rewards.csv"
+        # A standalone legacy file outside a run gets its own managed version.
+        if root in checkpoint.parents or (checkpoint.parent / "rewards.csv").is_file():
+            folder = checkpoint.parent
 
     if reward_window is None:
         reward_window = state["window"] if state else DEFAULT_REWARD_WINDOW
     if reward_window < 1:
         raise ValueError("reward_window must be positive")
 
-    # Fork older checkpoints instead of appending to a newer trajectory.
-    history = None
-    if source and source.is_file():
-        history = list(read_rewards(source))
-        if (source.parent.parent == root and checkpoint == latest_checkpoint(source.parent)
-                and (not history or history[-1][0] <= state["steps"])):
-            return population, RewardLog(source, reward_window, state=state)
-
-    folder = root / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    folder.mkdir(parents=True)
-    path = folder / "rewards.csv"
-    if history:
-        with path.open("x", encoding="utf-8", newline="") as file:
-            writer = csv.writer(file)
-            writer.writerow(HEADER)
-            writer.writerows(row for row in history if row[0] <= state["steps"])
-    return population, RewardLog(path, reward_window, state=state)
+    if folder is None:
+        folder = _new_version(root)
+    else:
+        _restore_history(folder, population.generation, state)
+    return population, RewardLog(folder / "rewards.csv", reward_window, state=state)
 
 
 def train_neat_cow(**options):

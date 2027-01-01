@@ -21,12 +21,18 @@ camera, X and Z zoom, and C toggles drawing. Running `python main.py` without
 arguments selects the DQN policy with learning enabled. That mode can load and
 save model checkpoints. Use the random policy for a preview.
 
+Each day starts in the morning. The four six-hour turns use warm morning
+light, neutral afternoon light, a sunset tint and blue moonlight. The
+top-right indicator shows the day and current phase. Night lasts until
+the daily environment update. Lighting affects only the viewer and
+transitions gradually during autoplay.
+
 ### Watch trained wolves and cows together
 
 ```sh
 python main.py --setup
 python main.py --setup training_setup.json --seed 42
-python main.py --setup --checkpoint agents/neat_wolf/<run>/neat-checkpoint-100
+python main.py --setup --checkpoint 1/neat-checkpoint-100
 ```
 
 `--setup` uses [training_setup.json](training_setup.json) by default. The
@@ -36,13 +42,13 @@ recurrent wolf stack and four cow stacks. Playback starts paused before
 the first turn. Press **P** to play or **Space** to advance or pause.
 The viewer runs until closed, independent of the training step budget.
 
-Each NEAT entry uses its `checkpoint` file or the newest saved population
-checkpoint under that directory. The wolf defaults to `agents/neat_wolf`
-and the cow to `neat-checkpoint-100`. The console prints both genome IDs
-and saved fitness values. Use `--checkpoint` to override only the primary
-agent for this session. JSON paths are relative to the setup file.
+The wolf uses the latest checkpoint under `agents/neat_wolf/`. To watch
+trained cows too, change the wolf's `spawn` from `["random_cow"]` to
+`["neat_cow"]`. The cow entry then selects `neat-checkpoint-100` under
+`agents/neat_cow/`. The console prints the selected genome IDs and saved
+fitness values. Use `--checkpoint` to override only the primary agent.
 
-Playback requires both trained checkpoints, even when training allows a
+Playback requires a checkpoint for each selected NEAT agent, even when training allows a
 random fallback. A rewards CSV alone cannot restore a policy. The viewer
 ignores `resume`, writes no training data and restores the same frozen
 policies after world resets. Only load trusted checkpoints.
@@ -55,8 +61,8 @@ python main.py --agent neat --checkpoint neat-checkpoint-100 --seed 42
 ```
 
 By default the viewer selects the newest checkpoint in `agents/neat_cow/`.
-It also recognizes older project-root checkpoints when that folder has none.
-Use `--checkpoint` with a file or run directory to select a specific run.
+Use `--checkpoint 2` to select version 2 or `--checkpoint ./neat-checkpoint-100`
+to explicitly open a legacy file in the working directory.
 Only open trusted checkpoints. The files contain pickled Python objects.
 
 The viewer prints the selected genome and its saved fitness. It uses the best
@@ -88,26 +94,35 @@ stack deaths.
 
 ## Accelerate seed spreading
 
-Seed spreading and soil erosion automatically use native batches when
-available. Run this from the repository root in each worker's environment
-to build or update both optional CPython extensions.
+Running `main.py` or `train_agents.py` automatically builds missing or
+outdated native extensions before the simulation starts. The first launch
+after upgrading to this build check also rebuilds existing binaries once.
+Later launches check the active Python build, C sources, build script,
+NumPy version for seed trials and local binaries. Unchanged extensions
+are reused. Build records stay in the ignored `build/` directory.
+
+The build requires NumPy, setuptools, filelock, Python development headers
+and a compatible C compiler. On Windows, install the C++ build tools for
+Visual Studio. If compilation fails, the script prints a warning and uses
+the Python fallback for each affected extension. The next launch retries.
+
+Local training workers reuse the coordinator's build. For standalone
+benchmarks, remote workers launched independently, or a forced rebuild,
+run the following in the target environment and restart existing workers.
 
 ```sh
 python build_seed_trials.py
 ```
 
-The build requires NumPy, setuptools, Python development headers and a C compiler
-compatible with the interpreter. Restart running workers after building.
-Build on each target platform and Python version. The generated binaries
-stay out of version control.
+Add `--if-needed` to check for changes first. Generated binaries stay out
+of version control.
 
 The soil extension updates each group of eroding tiles in order. It reads
 live soil fractions and updates the same dictionaries, including changes in
 the dominant material. The Python path remains available without the
 extension or with `jit=False`.
 
-The seed extension takes a day's surviving plant indices in one call. Rebuild
-older installations for indexed seed trials and native population sampling.
+The seed extension takes a day's surviving plant indices in one call.
 Seeded worlds share a private MT19937 stream between native trials and Python
 code, initialized from Python's seed and compatible with its RNG state.
 Unseeded worlds continue using the global Python stream. Each worker should
@@ -225,28 +240,37 @@ DQN agent. A model save includes the unfinished window. If the CSV is newer
 than the saved weights, logging continues after the last complete row.
 Changing the window starts a fresh average at the current step.
 
-Plot a CSV, compare several files, or scan a directory for reward logs.
-Use `--output` to save a figure on a headless machine.
+Plotly opens an interactive chart by default. You can compare several files
+or scan a directory for reward logs. Use `--output` with an HTML filename
+to save a standalone interactive chart without opening a browser. Static
+images such as PNG use Kaleido and need Chrome or Chromium installed.
 
 ```sh
 python plot_rewards.py agents/dqn_cow/refactored_cow_rewards.csv
 python plot_rewards.py agents/neat_cow --output neat-progress.png
-python plot_rewards.py agents/neat_wolf --output neat-progress.png
-python plot_rewards.py agents/dqn_cow agents/neat_cow --output comparison.png
+python plot_rewards.py agents/neat_wolf --output wolf-progress.html
+python plot_rewards.py agents/dqn_cow agents/neat_cow --output comparison.html
 ```
 
 ## Configure training
 
 Run `python train_agents.py` to use [training_setup.json](training_setup.json).
 The supplied setup trains a **recurrent NEAT wolf with five observation
-frames** against four stacks of frozen NEAT cows. Each wolf decision uses
+frames** against four stacks of random cows. Each wolf decision uses
 the current frame and four previous decisions, oldest first, with zero
 padding at spawn. Each frame has 42 values. The [wolf network](agents/config_neat_wolf)
-therefore has 210 inputs and 26 actions. It uses the DQN wolf reward of
-population change from births and deaths. There is no separate bonus for
-attacking a cow. Only wolf transitions count toward the wolf's fitness and CSV.
+therefore has 210 inputs and 26 actions. The NEAT wolf earns **+0.1 per
+body eaten** and **+0.5 per birth**, with a **−1 penalty per death**.
+Eating counts when a body is consumed, even at full food capacity. Failed
+eating attempts, attacks and splits earn no bonus. Births and meals can
+both count on the same action. Only wolf transitions count toward the
+wolf's fitness and CSV. Resumed runs use these weights for new evaluations.
 
-The cow opponent uses the best evaluated genome from `neat-checkpoint-100`.
+Uneaten bodies stay available to wolves until the 25th daily update after
+death or a world reset. Each batch on a tile uses the dead species'
+`DAYS_TO_BODY_BE_ROTTEN` value. Wolves eat the oldest bodies first.
+
+The optional `neat_cow` opponent uses the best evaluated genome from `neat-checkpoint-100`.
 The coordinator loads it once and sends the winner and its network
 configuration to workers. The original population and logs stay unchanged.
 Checkpoints are local artifacts. If this file is absent, the configured
@@ -267,7 +291,15 @@ that field to require the trained opponent. Only load trusted model files.
 | `world` | Map size, steps per rollout, generation method and dead-world reset setting |
 | `training` | Generations, workers, worlds per generation, seed, checkpoint interval and reward window |
 
-JSON paths are relative to the setup file. The learner spawns first,
+For NEAT `checkpoint`, `resume` and their CLI overrides, a bare filename
+selects the most recently modified matching checkpoint under that agent's
+folder. Use `"latest"` for the newest checkpoint, `"2"` for the newest in
+version 2, or `"2/neat-checkpoint-100"` for an exact version and generation.
+Explicit relative paths starting with `./` or `../` resolve from the setup
+file in JSON and from the working directory on the command line. JSON
+`config` paths are relative to the setup file.
+
+The learner spawns first,
 followed by its opponents in list order. All groups spawn before the first
 turn and after resets. The population monitor replenishes missing stacks
 on its usual schedule. To mix random and trained prey, set the wolf's
@@ -294,9 +326,10 @@ generation is one round of the configured worlds. The learner loads its
 existing model by version or starts a new one and saves at checkpoint
 boundaries and on completion. The memory DQN wolf uses ten frames.
 
-Each new NEAT run prints its timestamped directory under `agents/neat_wolf/`
-or `agents/neat_cow/`.
-The defaults are 300 additional generations, a checkpoint every 100
+New NEAT populations get sequential version folders, starting with
+`agents/neat_wolf/1/` and `agents/neat_cow/1/` independently.
+The supplied setup uses 1,000 additional generations, a 10,000-step
+reward window, a checkpoint every 100
 generations and one worker per CPU. Use `--workers` to set the process count.
 A normal finish also writes a final `neat-checkpoint-N` and the winning genome
 in `winner-feedforward.pickle` or `winner-recurrent.pickle`. Use the population checkpoint to continue
@@ -317,10 +350,14 @@ inside the activation kernel, keeping the first maximum on ties. The public
 `activate` method still returns all outputs. Networks using other functions
 automatically use the original neat-python evaluator.
 
-The latest run resumes in place, including the saved averaging window and
-partial sum. Selecting an older checkpoint creates a new run with the matching
-CSV history. Compatible legacy checkpoints without logging metadata start a new
-reward log at zero. Existing root-level checkpoints stay in place.
+Use `--resume 1` or set `"resume": "1"` to continue version 1. Resuming
+keeps the existing directory, including older timestamped versions, and
+restores the partial reward sum if the window size is unchanged. When you
+rewind, later checkpoints move into `history/1/`, then `history/2/`, etc.
+The archive also holds backups of the reward log and winner. With saved
+step metadata, the live CSV continues from the chosen checkpoint's step.
+Standalone legacy checkpoints outside a run get a new numbered folder,
+leaving the original file in place.
 
 Each generation uses **three new random world seeds**. Every genome faces the
 same worlds in the same order. Its fitness is the arithmetic mean of the three

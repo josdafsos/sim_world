@@ -57,7 +57,10 @@ The original 100×100 random case examined 12,919,713 stacks across 276,447
 lookups. The tile index handles occupancy with zero list scans. Recording
 casualties directly removes 44 redundant observations and 396 lookups.
 Batching reduces plant sums from 286,300 calls to 109 while still summing
-7,157,500 moisture values. The saved budgets remain the original reference.
+7,157,500 moisture values. Those figures describe the original decay rules.
+The three random-cow references were measured again with 25-day body
+lifetimes. Removing the daily decay rolls changed the subsequent random
+draws. The maps and world-only references are unchanged.
 The one-day test in `tests/test_architecture.py` also guards the optimized paths.
 The movement cache adds three array copies on the first turn. Subsequent
 turns with cached costs use one compiled comparison of all three arrays
@@ -201,9 +204,9 @@ python -m benchmarks.simulation --compare benchmarks/baseline.json --json timing
 The timing benchmark uses a separate two-day warm-up, then runs the same
 60 days three times per case. For a quick check, use `--days 2 --repeats 1`.
 The [timing baseline](baseline.json) uses an exact final state fingerprint.
-The post-refactor run included three trials on
-each of the same six workloads. Every exact fingerprint and action count
-matched the original. These timings describe one machine and are excluded
+The random-cow timings use three trials with the updated decay rules and
+JIT enabled. World-only timings retain the original measurements.
+These timings describe one machine and are excluded
 from the operation budgets.
 
 The [seed spreading run](seed_spread_profile.md) used the compiled extension.

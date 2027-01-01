@@ -20,7 +20,7 @@ from simulation.snapshot import capture
 from simulation.world import World
 from tests.support import SimulationTest, empty_world
 from vegetation import Grass
-from viewers.pygame_view import PygameView
+from viewers.pygame_view import PygameView, day_phase
 
 
 class SimulationBoundaryTests(SimulationTest):
@@ -158,6 +158,31 @@ assert not set(sys.modules).intersection({"torch", "stable_baselines3", "pygame"
         self.assertEqual(frames[-1], capture(observed))
         frames[-1]["tiles"][0][0]["height"] = -1
         self.assertEqual(capture(observed), capture(reference))
+
+    def test_daylight_tracks_four_turns_and_returns_to_morning_after_daily_update(self):
+        world = empty_world()
+        cow = Cow(RandomCow(world.rng))
+        world.add_creature(cow, (3, 3))
+        screen = pygame.Surface((240, 240))
+        viewer = PygameView(screen, world.map_size)
+        viewer.fit()
+        colors = []
+        with patch.object(cow._controller, "predict", return_value=1):
+            for expected in [0, 1, 2, 3, 3, 0]:
+                frame = json.loads(json.dumps(capture(world)))
+                self.assertEqual(day_phase(frame["hour"]), expected)
+                screen.fill((0, 0, 0))
+                viewer.draw(frame)
+                pixels = pygame.image.tostring(screen, "RGB")
+                colors.append(tuple(screen.get_at((60, 170))[:3]))
+                screen.fill((0, 0, 0))
+                viewer.draw_world(world)
+                self.assertEqual(pixels, pygame.image.tostring(screen, "RGB"))
+                world.step()
+        self.assertEqual(len(set(colors[:4])), 4)
+        self.assertLess(sum(colors[3]), sum(colors[1]))
+        self.assertEqual(colors[3], colors[4])
+        self.assertEqual(colors[0], colors[5])
 
     def test_viewer_accepts_json_frames_and_crops_to_the_viewport(self):
         world = empty_world((7, 9))

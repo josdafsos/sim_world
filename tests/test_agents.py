@@ -7,7 +7,8 @@ from tests.support import SimulationTest, empty_world
 import neat
 import numpy as np
 
-from agents.agents import NeatCow, RandomCow
+from agents.agents import NeatCow, NeatWolf, RandomCow
+from creature_actions import EatAround
 from creatures import Cow, Wolf
 from graphics import graphics
 from train_agents import eval_genome, evaluate_worlds, generation_seeds
@@ -44,6 +45,38 @@ class AgentTests(SimulationTest):
 
 
 class NeatTests(SimulationTest):
+    def test_wolf_rewards_only_consumed_food_and_combines_it_with_births(self):
+        world = empty_world()
+        rewards = []
+        agent = NeatWolf(None, reward_sink=rewards.append)
+        wolf = Wolf(agent)
+        world.add_creature(wolf, (3, 3))
+        wolf.current_food = wolf.MAX_FOOD_SUPPLY
+        wolf.tile.add_dead_creature(1, Cow(None))
+        world.get_tile_by_index((3, 4)).add_dead_creature(1, Cow(None))
+        center = EatAround.TILE_POS_ACTION_MAPPING.index((0, 0))
+        neighbor = EatAround.TILE_POS_ACTION_MAPPING.index((0, 1))
+        with patch.object(Wolf, "CHANCE_OF_BIRTH", 1.0):
+            wolf.new_day()
+        with patch.object(agent, "predict", side_effect=[center, center, neighbor, 9]):
+            wolf.make_actions()
+        self.assertEqual(rewards, [0.6, 0.0, 0.1, 0.0])
+        self.assertAlmostEqual(agent.sum_reward, 0.7)
+
+    def test_wolf_birth_and_death_keep_separate_weights_in_one_transition(self):
+        world = empty_world()
+        agent = NeatWolf(None)
+        wolf = Wolf(agent)
+        world.add_creature(wolf, (3, 3))
+        with patch.object(Wolf, "CHANCE_OF_BIRTH", 1.0):
+            wolf.new_day()
+        wolf.current_hp = 1
+        wolf.apply_damage(1)
+        self.assertEqual(wolf.species_cnt_change, 0)
+        with patch.object(agent, "predict", return_value=9):
+            wolf.make_actions()
+        self.assertEqual(agent.sum_reward, -0.5)
+
     def test_real_neat_network_accepts_a_cow_observation(self):
         config = neat_config()
         genome = next(iter(neat.Population(config).population.values()))

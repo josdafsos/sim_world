@@ -66,6 +66,7 @@ class Eat(Action):
 
         self.creature.movement_points -= 1.0
         has_eaten_food = self.creature.tile.eat_from_tile(self.creature.CONSUMABLE_FOOD_TYPES)
+        self.creature.ate_food = has_eaten_food
 
         if self.creature.verbose > 0:
             print(f"eating at the current tile, success = {has_eaten_food}")
@@ -92,6 +93,7 @@ class EatAround(Action):
             self.creature.movement_points -= 2.0
         tile_to_eat = self.creature.tile.world.get_tile_by_index(self.creature.tile.in_map_position, relative_tile_pos)
         has_eaten_food = tile_to_eat.eat_from_tile(self.creature.CONSUMABLE_FOOD_TYPES)
+        self.creature.ate_food = has_eaten_food
 
         if self.creature.verbose > 0:
             print(f"eating around at {relative_tile_pos}, success = {has_eaten_food}")

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
-
-from world_properties import WorldProperties
 
 if TYPE_CHECKING:
     from base_creatures import Creature
@@ -41,19 +40,35 @@ class TileItem:
         pass
 
 
+@dataclass(slots=True)
+class _BodyBatch:
+    expires: int
+    species: str
+    count: int
+
+
 class DeadBody(TileItem):
-    HAS_STEP = True  # dead bodies are erase on each step
+    """Keep deaths on the same tile edible for their individual lifetimes."""
+
+    HAS_STEP = True
     TYPE = "dead body"
 
     def __init__(self, tile, bodies_cnt: int, creature: Creature):
         super().__init__(tile=tile)
-        self.dead_cnt = bodies_cnt
-        # A body needs no policy, action objects or observation history.
-        self.species = creature.TYPE
+        self.dead_cnt = 0
+        self._day = 0
+        self._batches = []
+        self.add_dead_creature(bodies_cnt, creature)
+
+    @property
+    def species(self):
+        return self._batches[-1].species if self._batches else None
 
     def add_dead_creature(self, bodies_cnt: int, creature: Creature):
         self.dead_cnt += bodies_cnt
-        self.species = creature.TYPE
+        # Store only the expiration day, species and count, never the dead policy.
+        expires = self._day + creature.DAYS_TO_BODY_BE_ROTTEN
+        self._batches.append(_BodyBatch(expires, creature.TYPE, bodies_cnt))
 
     def erase_dead_creature(self, bodies_cnt: int):
         """
@@ -61,11 +76,23 @@ class DeadBody(TileItem):
         :param bodies_cnt: positive value of number of the bodies to be erased
         :return:
         """
-        self.dead_cnt -= bodies_cnt
-        if self.dead_cnt < 1:
+        # Eat oldest casualties first. Partial meals keep the original expiry.
+        while bodies_cnt > 0 and self._batches:
+            batch = self._batches[0]
+            consumed = min(bodies_cnt, batch.count)
+            batch.count -= consumed
+            bodies_cnt -= consumed
+            self.dead_cnt -= consumed
+            if not batch.count:
+                self._batches.pop(0)
+        if not self.dead_cnt:
             self.tile.delete_item(self)
 
     def step(self) -> None:
-        if self.tile.world.rng.random() < WorldProperties.body_disappear_chance:
-            bodies_to_erase = self.tile.world.rng.randint(1, self.dead_cnt // 2 + 1)  # if only one body is deleted the process takes too much time
-            self.erase_dead_creature(bodies_to_erase)  # one body is erased at a time
+        self._day += 1
+        # Different species can have different lifetimes on the same tile.
+        for i in range(len(self._batches) - 1, -1, -1):
+            if self._batches[i].expires <= self._day:
+                self.dead_cnt -= self._batches.pop(i).count
+        if not self.dead_cnt:
+            self.tile.delete_item(self)

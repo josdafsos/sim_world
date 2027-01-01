@@ -19,45 +19,49 @@ def reward_paths(inputs):
 
 
 def plot_rewards(paths, output=None):
-    if output:
-        import matplotlib
-        matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    import plotly.graph_objects as go
 
-    fig, ax = plt.subplots(figsize=(10, 5), layout="constrained")
-    try:
-        for path in reward_paths(paths):
-            rows = list(read_rewards(path))
-            if not rows:
-                print(f"Skipping {path} (no complete reward windows yet)")
-                continue
-            label = path.parent.name if path.name == "rewards.csv" else path.stem.removesuffix("_rewards")
-            group = path.parent.parent.name if path.name == "rewards.csv" else path.parent.name
-            steps, averages = zip(*rows)
-            ax.plot(steps, averages, label=f"{group}/{label}", linewidth=1.5,
-                    marker="o" if len(rows) < 30 else None)
-        if not ax.lines:
-            raise ValueError("No complete reward windows to plot")
-        ax.set(title="Learning progress", xlabel="Learning steps", ylabel="Average reward per step")
-        ax.grid(alpha=0.25)
-        ax.legend()
-        if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(output, dpi=160)
+    fig = go.Figure()
+    for path in reward_paths(paths):
+        rows = list(read_rewards(path))
+        if not rows:
+            print(f"Skipping {path} (no complete reward windows yet)")
+            continue
+        label = path.parent.name if path.name == "rewards.csv" else path.stem.removesuffix("_rewards")
+        group = path.parent.parent.name if path.name == "rewards.csv" else path.parent.name
+        steps, averages = zip(*rows)
+        fig.add_scatter(x=steps, y=averages, name=f"{group}/{label}",
+                        mode="lines+markers" if len(rows) < 30 else "lines",
+                        hovertemplate="%{fullData.name}  %{y:.6g}<extra></extra>")
+    if not fig.data:
+        raise ValueError("No complete reward windows to plot")
+    fig.update_layout(
+        title="Learning progress", template="plotly_white", hovermode="x unified",
+        xaxis_title="Learning steps", yaxis_title="Average reward per step",
+        xaxis=dict(tickformat=",d", hoverformat=",d"),
+        yaxis=dict(zerolinecolor="#91a2ba", zerolinewidth=1.5),
+        showlegend=True, legend=dict(orientation="h", y=-0.18),
+    )
+    if output is None:
+        fig.show()
+    else:
+        output = Path(output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if output.suffix.lower() in (".html", ".htm"):
+            fig.write_html(output, include_plotlyjs=True, auto_open=False)
         else:
-            plt.show()
-    finally:
-        plt.close(fig)
+            fig.write_image(output, width=1200, height=600)
+    return fig
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+", help="Reward CSV files or agent directories")
-    parser.add_argument("-o", "--output", type=Path, help="Save a plot instead of opening a window")
+    parser.add_argument("-o", "--output", type=Path, help="Write interactive HTML or a static image")
     args = parser.parse_args()
     try:
         plot_rewards(args.paths, args.output)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
 
 

@@ -94,11 +94,11 @@ class Cow(Animal):
     CREATURE_ID = world_properties.COW_ID  # Zero 0 reserved for no creature. Used by agents to distinguish between different species.
     CREATURE_NORMALIZED_ID = np.tanh(CREATURE_ID)  # Normalization for NN training
     VISION_DISTANCE = 1  # defines how far the creature can see
-    DAYS_TO_BODY_BE_ROTTEN = 15  # body disappears after this number of days
+    DAYS_TO_BODY_BE_ROTTEN = 25  # body disappears after this number of days
     CHANCE_OF_BIRTH = 0.01  # 0.005  # on new day if the creature is in good condition there is chance to increase
     # population per each existing creature in stack
     IS_AFFECTING_ROADS = True  # defines if the creature can make a road by frequent walking on a tile
-    SINGLE_CREATURE_STRENGTH = 1.0  # defines how much damage a creature per unit does during attack
+    SINGLE_CREATURE_STRENGTH = 0.5  # defines how much damage a creature per unit does during attack
 
     AVAILABLE_ACTIONS = (Eat,
                          Sleep,
@@ -125,7 +125,7 @@ class Wolf(Animal):
     TYPE = "wolf"
     MAX_HP: float = 10.0
     MAX_MOVEMENT_POINTS: float = 12.0
-    MAX_FOOD_SUPPLY: float = 15.0
+    MAX_FOOD_SUPPLY: float = 30.0
     CONSUMABLE_FOOD_TYPES = (world_properties.MEAT,)  # "fruit", "meat", "rotten meat"
     MAX_SPECIES_CNT: int = 10  # species amount the tile cannot overreach this value
     CREATURE_ID: int = world_properties.WOLF_ID  # Zero 0 reserved for no creature. Used by agents to distinguish between different species.
@@ -133,7 +133,7 @@ class Wolf(Animal):
     VISION_DISTANCE: int = 1  # defines how far the creature can see
     CHANCE_OF_BIRTH = 0.020  # on new day if the creature is in good condition there is chance to increase
     # population per each existing creature in stack
-    SINGLE_CREATURE_STRENGTH: float = 4.0  # defines how much damage a creature per unit does during attack
+    SINGLE_CREATURE_STRENGTH: float = 5.2  # defines how much damage a creature per unit does during attack
 
     AVAILABLE_ACTIONS = (EatAround,
                          Sleep,

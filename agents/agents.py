@@ -75,8 +75,11 @@ class NeatWolf(NeatAgent):
     DEFAULT_FRAMES = 5
 
     def _compute_reward(self, old_obs, new_obs, action, metadata):
-        # Same population-change objective as DQNWolf. Splits are not births.
-        return metadata["species_cnt_change"]
+        # A birth and a casualty can occur before the same decision.
+        change = metadata["species_cnt_change"]
+        births = max(change, metadata.get("births", 0))
+        deaths = births - change
+        return 0.5 * births - deaths + (0.1 if metadata.get("ate_food") else 0.0)
 
 
 def __getattr__(name):

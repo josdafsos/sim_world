@@ -91,82 +91,82 @@
     },
     "100x100 random": {
       "map_sha256": "3cb9b3ad60166755c4fc73ae9277eb9bc832b940a0b12b710384be861400ee02",
-      "actions": 17455,
+      "actions": 17359,
       "creature_turns": 240,
-      "final_cows": 51,
-      "final_sha256": "50756b536e67f24101ea90d97f8ad7dda5ffc92b5b8537e1b0cbc20d258a8462",
-      "ms_per_day": 133.63092999999998,
-      "days_per_second": 7.48329746713579,
-      "daily_ms_per_day": 98.42415333333334,
-      "turn_ms_per_day": 35.20677666666666,
-      "turn_us_per_action": 121.02014322543684,
-      "actions_per_second": 2177.0159548142537,
+      "final_cows": 54,
+      "final_sha256": "ece0ccf412f866f60dc7f810cc291c0f0b9d5bc812dcba7f4e34d1ab4c16d13d",
+      "ms_per_day": 14.755828333333334,
+      "days_per_second": 67.76983151403338,
+      "daily_ms_per_day": 6.988558333333333,
+      "turn_ms_per_day": 7.76727,
+      "turn_us_per_action": 26.846949709084626,
+      "actions_per_second": 19606.941754201758,
       "samples": [
         {
-          "daily_ns": 6704100100,
-          "turn_ns": 2443899300
+          "daily_ns": 419313500,
+          "turn_ns": 466036200
         },
         {
-          "daily_ns": 5905449200,
-          "turn_ns": 2112406600
+          "daily_ns": 695358600,
+          "turn_ns": 815921500
         },
         {
-          "daily_ns": 5834590400,
-          "turn_ns": 2111042800
+          "daily_ns": 416675200,
+          "turn_ns": 464115600
         }
       ]
     },
     "50x50 random": {
       "map_sha256": "0fb06bfbdad96c702e4d014bbe35b2bfef0a42060d6b2ef0b978de2917488463",
-      "actions": 17574,
+      "actions": 17615,
       "creature_turns": 240,
-      "final_cows": 54,
-      "final_sha256": "74c19aba6dc68ecd670beef9d8929e22d1d5fd46e561a8291ebf7d78b9c8b7ba",
-      "ms_per_day": 49.525816666666664,
-      "days_per_second": 20.191489354542025,
-      "daily_ms_per_day": 18.768426666666667,
-      "turn_ms_per_day": 30.75739,
-      "turn_us_per_action": 105.00986684875383,
-      "actions_per_second": 5914.087231945359,
+      "final_cows": 53,
+      "final_sha256": "34b7a664d9274badbf3d39e710947f1c08645729ebda8fc948ae62d56ca52a3e",
+      "ms_per_day": 10.149771666666668,
+      "days_per_second": 98.52438388187058,
+      "daily_ms_per_day": 1.7372533333333335,
+      "turn_ms_per_day": 8.412518333333333,
+      "turn_us_per_action": 28.654618223105306,
+      "actions_per_second": 28925.117034652503,
       "samples": [
         {
-          "daily_ns": 1090276000,
-          "turn_ns": 1682625400
+          "daily_ns": 92927500,
+          "turn_ns": 431722700
         },
         {
-          "daily_ns": 1225302100,
-          "turn_ns": 2094516300
+          "daily_ns": 104235200,
+          "turn_ns": 504751100
         },
         {
-          "daily_ns": 1126105600,
-          "turn_ns": 1845443400
+          "daily_ns": 116199500,
+          "turn_ns": 572971100
         }
       ]
     },
     "30x30 random": {
       "map_sha256": "24ad6a318fce8a405f7bbc322c1c73f40111780f14ba08349f688dbd969755d7",
-      "actions": 16800,
+      "actions": 17017,
       "creature_turns": 240,
       "final_cows": 51,
-      "final_sha256": "9b8eb384e5f6f035103943e3eff3e471a8581f04bfaecc685c3b4be23101e241",
-      "ms_per_day": 39.36772666666666,
-      "days_per_second": 25.40151755439608,
-      "daily_ms_per_day": 6.622953333333333,
-      "turn_ms_per_day": 32.744773333333335,
-      "turn_us_per_action": 116.94561904761905,
-      "actions_per_second": 7112.424915230902,
+      "final_sha256": "6062794ed77196a7993344c023aae154f2126456826bf9596e389666c11c41c3",
+      "ms_per_day": 8.224776666666667,
+      "days_per_second": 121.58384847734467,
+      "daily_ms_per_day": 0.7093366666666667,
+      "turn_ms_per_day": 7.51544,
+      "turn_us_per_action": 26.498583769172004,
+      "actions_per_second": 34483.20582564957,
       "samples": [
         {
-          "daily_ns": 438172300,
-          "turn_ns": 2261982100
+          "daily_ns": 44927900,
+          "turn_ns": 465155400
         },
         {
-          "daily_ns": 397377200,
-          "turn_ns": 1964686400
+          "daily_ns": 41627600,
+          "turn_ns": 435904500
         },
         {
-          "daily_ns": 387848900,
-          "turn_ns": 1865486700
+          "daily_ns": 42560200,
+          "turn_ns": 450926400
         }
       ]
     }

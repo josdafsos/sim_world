@@ -12,31 +12,48 @@ from agents.neat_inference import build_network
 from creatures import Cow
 
 
-def latest_checkpoint(folder):
+def agent_folder(species):
+    return Path(utils.agents_folder).resolve() / f"neat_{species.TYPE}"
+
+
+def _newest(folder, filename=None):
     files = (p for p in Path(folder).rglob("neat-checkpoint-*")
-             if p.is_file() and p.name.split("-")[-1].isdigit())
-    latest = max(files, key=lambda p: (p.stat().st_mtime_ns, int(p.name.split("-")[-1])),
-                 default=None)
+             if p.is_file() and p.name.removeprefix("neat-checkpoint-").isdigit()
+             and (filename is None or p.name == filename))
+    return max(files, key=lambda p: (p.stat().st_mtime_ns, int(p.name.split("-")[-1]),
+                                     int(p.parent.name) if p.parent.name.isdigit() else 0), default=None)
+
+
+def latest_checkpoint(folder):
+    latest = _newest(folder)
     if latest is None:
         raise FileNotFoundError(f"No NEAT population checkpoints in {folder}")
     return latest
 
 
+def checkpoint_location(value=None, *, species=Cow, base=None):
+    """Resolve short names inside the species folder. Keep explicit paths portable."""
+    root = agent_folder(species)
+    if value is None or str(value) in ("latest", root.name):
+        return root
+    path = Path(str(value))
+    if path.is_absolute():
+        return path.resolve()
+    if str(value).startswith(("./", ".\\", "../", "..\\")):
+        return (Path(base or Path.cwd()) / path).resolve()
+    if len(path.parts) == 1:
+        if path.name.startswith("neat-checkpoint-"):
+            return _newest(root, path.name) or root / path
+        return root / path
+    # A version and filename can be supplied together, e.g. 2/neat-checkpoint-100.
+    if path.parts and (path.parts[0].isdigit() or (root / path.parts[0]).is_dir()):
+        return (root / path).resolve()
+    return (Path(base or Path.cwd()) / path).resolve()
+
+
 def viewer_checkpoint(path=None):
-    if path is not None:
-        path = Path(path)
-        return latest_checkpoint(path) if path.is_dir() else path
-    root = Path(utils.agents_folder) / NeatCow.AGENT_NAME
-    try:
-        return latest_checkpoint(root)
-    except FileNotFoundError:
-        # Older training scripts saved directly beside main.py.
-        legacy = (p for p in root.parent.parent.glob("neat-checkpoint*")
-                  if p.is_file() and p.name.split("-")[-1].isdigit())
-        latest = max(legacy, key=lambda p: p.stat().st_mtime_ns, default=None)
-        if latest is None:
-            raise FileNotFoundError(f"No checkpoints in {root}. Supply --checkpoint PATH") from None
-        return latest
+    location = checkpoint_location(path)
+    return latest_checkpoint(location) if location.is_dir() else location
 
 
 def validate_network(config, species, frame_stack):

@@ -103,7 +103,7 @@ class EvolBaseClass(Agent, Observable):
         Observable.__init__(self, creature_cls_or_operation_space=creature_cls_or_operation_space)
         self.learning_enabled: bool = learning_enabled
         self.reward_sink = reward_sink
-        self.sum_reward: int = 0
+        self.sum_reward: float = 0.0
         self.sum_steps: int = 0
 
     def _compute_reward(self, old_obs, new_obs, action, metadata: dict = None) -> float:

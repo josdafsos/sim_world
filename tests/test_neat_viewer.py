@@ -14,6 +14,8 @@ import utils
 from agents.neat_checkpoint import load_best_cow, viewer_checkpoint
 from benchmarks.profile_training import measure as profile_genome
 from benchmarks.reproduction import Forager, measure
+from creatures import Cow
+from simulation.rollout import Rollout
 from tests.support import SimulationTest
 from tests.test_agents import neat_config
 
@@ -85,9 +87,17 @@ class NeatViewerTests(SimulationTest):
         self.assertEqual((baseline.spawned, baseline.births, baseline.splits), (10, 10, 0))
         self.assertGreater(split.splits, 0)
         self.assertGreater(split.fitness, 10)
-        # On day 370 the cactus-only reset follows a birth before another turn.
-        self.assertEqual(split.births - split.credited_births, 1)
         self.assertEqual(split.fitness, split.credited_births - split.deaths - split.stack_deaths)
+
+    def test_birth_at_rollout_boundary_is_only_credited_on_the_next_turn(self):
+        # Spawn on the first update, take four turns, then give birth.
+        with patch.object(Cow, "CHANCE_OF_BIRTH", 1.0):
+            for steps, credited in [(6, 0), (7, 1)]:
+                job = Rollout(303, steps=steps, population=1, reset_on_dead_world=False)
+                with patch("benchmarks.reproduction.training_rollout", return_value=job):
+                    result = measure(job.seed, Forager(False))
+                self.assertEqual((result.births, result.credited_births), (1, credited))
+                self.assertEqual(result.fitness, credited)
 
     def test_training_profile_separates_nested_phases_and_preserves_results(self):
         first = profile_genome(self.winner, self.config, 100, (42, 43))

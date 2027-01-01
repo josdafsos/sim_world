@@ -25,10 +25,11 @@ merge case in PowerShell with the local environment.
 | `test_neat_inference` | Compiled and original outputs, custom function fallback, recurrent memory isolation, checkpoints and external executors |
 | `test_neat_viewer` | Best-genome selection, legacy winners, inference-only playback, training phase accounting and birth counts versus fitness |
 | `test_dqn` | Replay transitions, policy and target weights, wolf callbacks and frame stacking |
-| `test_rewards` | Reward window boundaries, CSV continuity, plotting and NEAT checkpoint restoration and branching |
+| `test_rewards` | Reward window boundaries, CSV continuity, Plotly HTML, numbered runs, in-place resume and rewind backups |
 | `test_replay` | Repeatable growth with and without drawing to an off-screen surface |
 | `test_benchmarks` | Preserved maps, deterministic workloads, operation counters and regression checks |
 | `test_architecture` | Indexed occupancy, batched growth, independent worlds, optional dependencies and JSON frame playback |
+| `test_native_build` | Extension freshness, automatic rebuilds, worker startup and compiler failure fallback |
 | `test_observations` | Compiled terrain checks, live food and occupants, independent frames, outcome-only learning, work accounting and Python parity on wrapped maps |
 | `test_seed_spread` | Growth, cactus decay, live moisture, custom plants, native batches, callback failures, random stream order, seedling delay and changes made by items |
 | `test_plant_grid` | Contiguous fields, live plant handles, slot reuse, mixed tiles, collection after reset, JIT parity and native seeding |

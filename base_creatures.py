@@ -33,7 +33,7 @@ class Creature:
     CREATURE_ID: int = None  # Zero 0 reserved for no creature. Used by agents to distinguish between different species.
     CREATURE_NORMALIZED_ID: float = None  # must be defined as follow: np.tanh(CREATURE_ID) Normalization for NN training
     VISION_DISTANCE: int = 1  # defines how far the creature can see
-    DAYS_TO_BODY_BE_ROTTEN: int = 15  # body disappears after this number of days
+    DAYS_TO_BODY_BE_ROTTEN: int = 25  # daily updates before an uneaten body expires
     CHANCE_OF_BIRTH: float = 0.01  # 0.005  # on new day if the creature is in good condition there is chance to increase
     # population per each existing creature in stack
     MASS: float = 1.0  # mass of a single creature (kinda in kg), used for interactions
@@ -98,6 +98,8 @@ class Creature:
             self.observation = creature_to_copy.observation
             self.days_since_death: int = creature_to_copy.days_since_death
             self.species_cnt_change: int = 0
+        self.births_since_action = 0
+        self.ate_food = False
         self._obs_metadata_dict = {}
         self.set_agent(agent)
         self.tile = None
@@ -157,16 +159,8 @@ class Creature:
         return None
 
     def new_day(self) -> bool:
-        """
-        Actions executed at the beginning of a new day
-        :return True if the body is rotten and entity must be deleted, otherwise returns False
-        """
-        # self.movement_points = min(self.movement_points + 3, self.MAX_MOVEMENT_POINTS)
+        """Update living stacks. Tile items handle the lifetime of casualties."""
         if self.days_since_death > 0:
-            self.days_since_death += 1
-        if self.days_since_death > self.DAYS_TO_BODY_BE_ROTTEN:
-            if self.verbose > 0:
-                print("body is deleted")
             return True
 
         newborn_creatures = 0
@@ -178,6 +172,7 @@ class Creature:
         if newborn_creatures:
             self.species_cnt += newborn_creatures
             self.species_cnt_change += newborn_creatures
+            self.births_since_action += newborn_creatures
 
         return False
 
@@ -208,6 +203,7 @@ class Creature:
             action, action_option_number = self._action_mapping_tuple[action_idx]
             if self.verbose > 0:
                 print(f"action: {action.TYPE}, option number: ({action_option_number})")
+            self.ate_food = False
             is_final_action = action.make_action(action_option_number, has_done_action)
             finished = (is_final_action or self.movement_points < 1e-4 or
                         self.species_cnt < 1 or self.days_since_death > 0)
@@ -221,6 +217,7 @@ class Creature:
             learning_action = action_idx if self._scalar_action else np.array((action_idx,))
             self._agent.learn(old_obs, self.observation, learning_action, self._obs_metadata_dict)
             self.species_cnt_change = 0
+            self.births_since_action = 0
             has_done_action = True
             if finished:
                 break
@@ -279,6 +276,8 @@ class Creature:
         return {
             "species_cnt": self.species_cnt,
             "species_cnt_change": self.species_cnt_change,
+            "births": self.births_since_action,
+            "ate_food": self.ate_food,
             "dead": self.days_since_death > 0,
         }
 

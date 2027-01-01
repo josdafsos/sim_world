@@ -18,7 +18,7 @@ import main
 import train_agents
 import utils
 from agents.agents import NeatWolf, RandomCow
-from agents.neat_checkpoint import load_best_genome, latest_checkpoint
+from agents.neat_checkpoint import load_best_genome, latest_checkpoint, viewer_checkpoint
 from agents.neat_inference import build_network
 from agents.rewards import read_rewards
 from agents.training_setup import DEFAULT_SETUP, load_setup
@@ -42,6 +42,7 @@ class TrainingSetupTests(SimulationTest):
         self.data["world"].update(size=[8, 8], steps=12, reset_on_dead_world=False)
         self.agents = self.data["agents"]
         self.wolf = self.agents["neat_wolf"]
+        self.wolf["spawn"] = ["neat_cow"]
         config = (DEFAULT_SETUP.parent / self.wolf["config"]).read_text()
         (self.root / "wolf.config").write_text(config.replace("pop_size              = 100",
                                                             "pop_size              = 4"))
@@ -62,6 +63,28 @@ class TrainingSetupTests(SimulationTest):
         folder = self.root / "prey"
         log = train_agents.RewardLog(folder / "rewards.csv")
         train_agents.save_checkpoint(population, log, folder)
+
+    def test_short_checkpoint_names_are_scoped_to_the_agent(self):
+        name = "neat-checkpoint-1"
+        (self.root / name).write_bytes(b"wrong root")
+        wolves = self.root / "neat_wolf" / "2"
+        wolves.mkdir(parents=True)
+        (wolves / name).write_bytes(b"wrong species")
+        self.agents["neat_cow"].update(checkpoint=name, resume="2")
+        with self.assertRaisesRegex(FileNotFoundError, "cow checkpoint"):
+            self.load(allow_fallback=False)
+        with redirect_stdout(StringIO()):
+            self.save_cow()
+            cows = self.root / "neat_cow" / "2"
+            cows.mkdir(parents=True)
+            (cows / name).write_bytes((self.root / "prey" / name).read_bytes())
+            scenario, _ = self.load()
+        spec = scenario.opponents[0].spec
+        self.assertEqual(Path(spec.checkpoint), cows / name)
+        self.assertEqual(Path(spec.resume), cows)
+        self.assertEqual(viewer_checkpoint(name), cows / name)
+        self.assertEqual(viewer_checkpoint("2/" + name), cows / name)
+        self.assertEqual(viewer_checkpoint("latest"), cows / name)
 
     def test_configured_wolf_and_frozen_prey_survive_serialization_and_resets(self):
         with redirect_stdout(StringIO()):
@@ -153,10 +176,11 @@ class TrainingSetupTests(SimulationTest):
         self.assertTrue(np.any(first._controller.model.previous))
         self.assertFalse(np.any(second._controller.model.previous))
         with patch.object(first._controller, "predict", return_value=9):
-            first.species_cnt_change = 1
+            with patch.object(Wolf, "CHANCE_OF_BIRTH", 1.0):
+                first.new_day()
             first.make_actions()
             first.make_actions()
-        self.assertEqual((policy.sum_steps, policy.sum_reward), (2, 1))
+        self.assertEqual((policy.sum_steps, policy.sum_reward), (2, 0.5))
         self.assertEqual(np.count_nonzero(first.observation.reshape(5, 42)[:, 0]), 3)
         self.assertEqual(np.count_nonzero(second.observation.reshape(5, 42)[:, 0]), 1)
         world.reset()

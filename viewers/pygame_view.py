@@ -10,6 +10,20 @@ from graphics import graphics
 from simulation.snapshot import VERSION, capture
 
 
+# Sunlight multiplier and ambient light at the left and right edges.
+_LIGHTING = (
+    ("Morning",   (255, 242, 211), (38, 23, 9), (6, 8, 13)),
+    ("Afternoon", (255, 255, 255), (0, 0, 0),   (0, 0, 0)),
+    ("Evening",   (222, 164, 151), (13, 6, 25), (49, 16, 5)),
+    ("Night",     (102, 127, 175), (4, 9, 25),  (8, 15, 33)),
+)
+
+
+def day_phase(hour):
+    # Hour 24 lasts until the daily environment update resets the clock.
+    return min(int(hour // 6), 3)
+
+
 @lru_cache(maxsize=256)
 def _sprite(name, width, height):
     image = graphics.get_texture(name)
@@ -34,6 +48,10 @@ class PygameView:
         self.x = self.y = 0.0
         self.width = 20.0
         self.fonts = (pygame.font.Font(None, 30), pygame.font.Font(None, 48))
+        self.clock_font = pygame.font.Font(None, 21)
+        self._clock_key = None
+        self._light = None
+        self._gradient = None
 
     def fit(self):
         rows, cols = self.size
@@ -67,9 +85,9 @@ class PygameView:
         return top, left, min(rows, max(top, bottom)), min(cols, max(left, right))
 
     def draw_world(self, world):
-        self.draw(capture(world, self.bounds()))
+        self.draw(capture(world, self.bounds()), autoplay=getattr(world, "autoplay", False))
 
-    def draw(self, frame):
+    def draw(self, frame, *, autoplay=False):
         if frame["version"] != VERSION or tuple(frame["size"]) != self.size:
             raise ValueError("Incompatible world frame")
         row0, col0 = frame["origin"]
@@ -91,6 +109,59 @@ class PygameView:
                     stacks.append((tile["occupant"], x, y))
         for stack, x, y in stacks:
             self._stack(stack, x, y)
+        phase = day_phase(frame["hour"])
+        self._light_scene(phase, autoplay)
+        for stack, x, y in stacks:
+            self._stack_status(stack, x, y)
+        self._draw_clock(frame["day"] + 1, phase)
+
+    def _light_scene(self, phase, autoplay):
+        target = _LIGHTING[phase][1:]
+        # Fast autoplay can cross several days between frames. Ease the tint
+        # to avoid flashing, while paused and remote frames render exactly.
+        if autoplay and self._light is not None and self._light != target:
+            target = tuple(
+                tuple(b + int(0.8 * (a - b)) for a, b in zip(old, new))
+                for old, new in zip(self._light, target)
+            )
+        size = self.screen.get_size()
+        if self._gradient is None or self._gradient.get_size() != size:
+            self._gradient = pygame.Surface(size)
+            self._light = None
+        if self._light != target:
+            self._light = target
+            strip = pygame.Surface((2, 1))
+            strip.set_at((0, 0), target[1])
+            strip.set_at((1, 0), target[2])
+            pygame.transform.smoothscale(strip, size, self._gradient)
+        if target != _LIGHTING[1][1:]:
+            self.screen.fill(target[0], special_flags=pygame.BLEND_RGB_MULT)
+            self.screen.blit(self._gradient, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def _draw_clock(self, day, phase):
+        if self._clock_key != (day, phase):
+            self._clock_key = day, phase
+            text = self.clock_font.render(f"Day {day}   {_LIGHTING[phase][0]}", True, (249, 250, 255))
+            panel = pygame.Surface((text.get_width() + 46, 32), pygame.SRCALPHA)
+            pygame.draw.rect(panel, (12, 21, 37, 220), panel.get_rect(), border_radius=9)
+            panel.blit(text, (35, 17 - text.get_height() // 2))
+            color = ((255, 202, 111), (255, 226, 96), (255, 144, 99), (184, 216, 255))[phase]
+            if phase == 3:
+                pygame.draw.circle(panel, color, (17, 16), 8)
+                pygame.draw.circle(panel, (12, 21, 37, 220), (21, 13), 7)
+                pygame.draw.circle(panel, color, (24, 10), 1)
+            elif phase == 1:
+                pygame.draw.circle(panel, color, (17, 16), 5)
+                for i in range(8):
+                    ray = pygame.Vector2(1, 0).rotate(i * 45)
+                    pygame.draw.line(panel, color, (17, 16) + ray * 7, (17, 16) + ray * 10, 2)
+            else:
+                pygame.draw.circle(panel, color, (17, 18), 7, draw_top_left=True, draw_top_right=True)
+                pygame.draw.line(panel, color, (7, 19), (27, 19), 2)
+                pygame.draw.line(panel, color, (12, 23), (22, 23))
+            self._clock = panel
+        if self.screen.get_width() >= self._clock.get_width() + 16:
+            self.screen.blit(self._clock, (self.screen.get_width() - self._clock.get_width() - 8, 8))
 
     def _tile(self, tile, x, y, seed, day, detailed):
         w = self.width
@@ -135,6 +206,9 @@ class PygameView:
             self.screen.blit(texture, (x - 0.1*w, y - 0.1*w))
         else:
             pygame.draw.rect(self.screen, texture, (x + 0.05*w, y + 0.05*w, w, 1.8*w))
+
+    def _stack_status(self, stack, x, y):
+        w = self.width
         if stack["health"] < 1:
             start = (x + 0.05*w, y + 0.8*w)
             pygame.draw.line(self.screen, (0, 0, 0), start, (x + 0.65*w, start[1]), 6)

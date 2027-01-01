@@ -9,7 +9,7 @@ import pickle
 
 import utils
 from agents.agents import NeatCow, NeatWolf, RandomCow, RandomWolf
-from agents.neat_checkpoint import latest_checkpoint, load_best_genome
+from agents.neat_checkpoint import checkpoint_location, latest_checkpoint, load_best_genome
 from agents.neat_inference import build_network
 from creatures import Cow, Wolf
 from simulation.rollout import Rollout
@@ -90,7 +90,7 @@ class Opponent:
         if spec.algorithm == "neat":
             if not spec.checkpoint:
                 raise ValueError("A frozen NEAT agent requires a population checkpoint or run directory")
-            path = Path(spec.checkpoint)
+            path = checkpoint_location(spec.checkpoint, species=spec.species)
             if path.is_dir():
                 try:
                     path = latest_checkpoint(path)
@@ -152,15 +152,19 @@ def load_setup(path=DEFAULT_SETUP, *, train=None, allow_fallback=True):
     agents = {}
     for name, options in data["agents"].items():
         fields = dict(options)
-        for key in ("config", "checkpoint", "resume"):
-            value = fields.get(key)
-            if value and not (key == "resume" and value == "latest"):
-                fields[key] = str((path.parent / value).resolve())
+        if fields.get("config"):
+            fields["config"] = str((path.parent / fields["config"]).resolve())
         spawn = fields.get("spawn", [])
         if not isinstance(spawn, list) or not all(isinstance(s, str) for s in spawn):
             raise ValueError(f"{name}.spawn must be a list of agent names")
         spec = AgentSpec(**dict(fields, spawn=tuple(spawn)))
         spec.validate()
+        if spec.algorithm == "neat":
+            for key in ("checkpoint", "resume"):
+                value = getattr(spec, key)
+                if value is not None:
+                    location = checkpoint_location(value, species=spec.species, base=path.parent)
+                    spec = replace(spec, **{key: str(location)})
         agents[name] = spec
     if selected not in agents or agents[selected].algorithm == "random":
         raise ValueError(f"Select a trainable NEAT or DQN agent, got {selected!r}")
