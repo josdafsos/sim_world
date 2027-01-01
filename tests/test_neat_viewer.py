@@ -92,7 +92,7 @@ class NeatViewerTests(SimulationTest):
     def test_birth_at_rollout_boundary_is_only_credited_on_the_next_turn(self):
         # Spawn on the first update, take four turns, then give birth.
         with patch.object(Cow, "CHANCE_OF_BIRTH", 1.0):
-            for steps, credited in [(6, 0), (7, 1)]:
+            for steps, credited in [(5, 0), (6, 1)]:
                 job = Rollout(303, steps=steps, population=1, reset_on_dead_world=False)
                 with patch("benchmarks.reproduction.training_rollout", return_value=job):
                     result = measure(job.seed, Forager(False))
@@ -107,7 +107,8 @@ class NeatViewerTests(SimulationTest):
         self.assertEqual(len(first["final_sha256"]), 2)
         counts = first["counts"]
         self.assertEqual(counts["worlds"], 2)
-        self.assertEqual(counts["days"] + counts["turns"], 200)
+        # Each world starts with an empty day, then 99 turns include 24 nights.
+        self.assertEqual((counts["days"], counts["turns"]), (50, 198))
         self.assertGreater(counts["actions"], 0)
         self.assertAlmostEqual(sum(first["seconds"].values()), first["total"])
         for key in ("growth", "water", "spread", "actions", "observations", "policy", "rewards"):

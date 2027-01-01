@@ -105,8 +105,9 @@ class SimulationBoundaryTests(SimulationTest):
         snapshot, _ = read_map(30)
         with scenario(snapshot, True) as (world, agent):
             with count_work(world) as work:
-                world.multiple_steps(5)
+                world.multiple_steps(4)
             self.assertEqual(agent.actions, 262)
+            self.assertEqual(work["observations"], 0)
             self.assertGreater(work["tile_lookups"], 0)
             self.assertEqual(work["stack_probes"], 0)
             self.assertEqual(work["plant_sums"], 1)
@@ -141,6 +142,8 @@ import sys
 from simulation.rollout import Rollout
 from agents.agents import NeatCow
 world = Rollout(42, steps=5).run()
+assert world.creatures[0].observation is None
+world.creatures[0].get_current_obs()
 assert world.movement_frame.nopython_signatures
 assert not set(sys.modules).intersection({"torch", "stable_baselines3", "pygame", "gymnasium"})
 """
@@ -168,7 +171,7 @@ assert not set(sys.modules).intersection({"torch", "stable_baselines3", "pygame"
         viewer.fit()
         colors = []
         with patch.object(cow._controller, "predict", return_value=1):
-            for expected in [0, 1, 2, 3, 3, 0]:
+            for expected in [0, 1, 2, 3, 0]:
                 frame = json.loads(json.dumps(capture(world)))
                 self.assertEqual(day_phase(frame["hour"]), expected)
                 screen.fill((0, 0, 0))
@@ -180,9 +183,9 @@ assert not set(sys.modules).intersection({"torch", "stable_baselines3", "pygame"
                 self.assertEqual(pixels, pygame.image.tostring(screen, "RGB"))
                 world.step()
         self.assertEqual(len(set(colors[:4])), 4)
+        self.assertGreater(sum(colors[1]), sum(colors[0]))
         self.assertLess(sum(colors[3]), sum(colors[1]))
-        self.assertEqual(colors[3], colors[4])
-        self.assertEqual(colors[0], colors[5])
+        self.assertEqual(colors[0], colors[4])
 
     def test_viewer_accepts_json_frames_and_crops_to_the_viewport(self):
         world = empty_world((7, 9))

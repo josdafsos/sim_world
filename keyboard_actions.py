@@ -24,11 +24,9 @@ def world_autoplay(world, action, pressed_key_idx_list):
     action["steps in row"] = min(action["steps in row"] + 1, 30)
 
 def world_autoplay_single_key_press(world, action, pressed_key_idx_list):
-    if time.monotonic() - action["last call time"] > 0.500 and not world.autoplay:
+    if not world.autoplay:
         world.autoplay = True
         print("world autoplay enabled")
-        action["steps in row"] = min(action["steps in row"] + 1, 2)
-        action["last call time"] = time.monotonic()
 
 
 def camera_move(world, action, pressed_key_idx_list):
@@ -72,7 +70,6 @@ keys_list = (
     {
         "keys": (pygame.K_p,),
         "action": world_autoplay_single_key_press,
-        "last call time": time.monotonic(),
         "last release time": time.monotonic() - 5,
         "steps in row": 0,
     },

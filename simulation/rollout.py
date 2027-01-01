@@ -11,7 +11,7 @@ from simulation.world import DEFAULT_JIT, World
 
 @dataclass(frozen=True, slots=True)
 class Rollout:
-    """One reproducible evaluation. Steps include both turns and daily updates."""
+    """One evaluation. A populated day takes four steps, an empty day one."""
 
     seed: int | None
     steps: int = 1000

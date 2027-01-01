@@ -3,6 +3,7 @@
 import pickle
 import random
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -10,6 +11,20 @@ from simulation.random_stream import WorldRandom, bind_random
 
 
 class WorldRandomTests(unittest.TestCase):
+    def test_action_draws_match_python_when_interleaved_with_world_draws(self):
+        rng, reference = WorldRandom(73), random.Random(73)
+        for size in (1, 2, 8, 18, 26, 256, 2**31 - 1, 2**31, 2**70):
+            for _ in range(100):
+                self.assertEqual(rng.randint(0, size - 1), reference.randrange(size))
+                self.assertEqual(rng.random(), reference.random())
+                self.assertEqual(rng.randint(1, 7), reference.randint(1, 7))
+            self.assertEqual(rng.getstate(), reference.getstate())
+        with patch("simulation.random_stream.population_draw", None):
+            self.assertEqual(rng.randint(0, 25), reference.randint(0, 25))
+        with self.assertRaises(ValueError):
+            rng.randint(0, -1)
+        self.assertEqual(rng.getstate(), reference.getstate())
+
     def test_population_draws_match_rejection_sampling_and_fallback_ranges(self):
         rng, reference = WorldRandom(918), random.Random(918)
         for limit in (1, 2, 3, 4, 8, 10, 128, 255, 2**31 - 1, 2**31, 2**70):

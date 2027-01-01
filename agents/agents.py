@@ -16,6 +16,12 @@ class RandomAgent(Agent):
     def __init__(self, rng=None):
         self.rng = random if rng is None else rng
         _, self.action_space = self.species.get_observation_action_spaces()
+        self.learning_enabled = type(self).learn is not Agent.learn
+
+    @property
+    def requires_observation(self):
+        # A custom decision or transition callback may read the frame.
+        return type(self).predict is not RandomAgent.predict or self.learning_enabled
 
     def predict(self, obs) -> int:
         return self.rng.randint(0, self.action_space - 1)

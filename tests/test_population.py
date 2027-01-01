@@ -55,18 +55,22 @@ class PopulationTests(SimulationTest):
         direction = Move.TILE_POS_ACTION_MAPPING.index((0, 1))
         Move(self.cow).make_action(direction, has_done_actions=False)
 
-    def test_creature_turns_then_one_daily_environment_update(self):
+    def test_night_turn_finishes_the_day_in_the_same_step(self):
         self.agent.predict.return_value = 1  # sleep once each turn
         self.world.update_water_source((0, 0), 0.05)
-        turns = 24 // self.world.HOURS_PER_STEP
-        self.world.multiple_steps(turns)
+        for hour in (6, 12, 18):
+            self.world.step()
+            self.assertEqual(self.world.current_time_hours, hour)
         self.assertEqual(self.world.total_steps, 0)
         self.assertEqual(self.world.moisture_level_mat[0, 0], 0)
         self.world.step()
         self.assertEqual(self.world.total_steps, 1)
         self.assertEqual(self.world.current_time_hours, 0)
-        self.assertEqual(self.agent.predict.call_count, turns)
+        self.assertEqual(self.agent.predict.call_count, 4)
         self.assertGreater(self.world.moisture_level_mat[0, 0], 0)
+        self.world.multiple_steps(4)
+        self.assertEqual((self.world.total_steps, self.world.current_time_hours), (2, 0))
+        self.assertEqual(self.agent.predict.call_count, 8)
 
     def test_eating_grass_updates_both_tile_and_vegetation_map(self):
         tile = self.cow.tile
@@ -166,25 +170,26 @@ class PopulationTests(SimulationTest):
         with patch.object(Cow, "DAYS_TO_BODY_BE_ROTTEN", 1):
             for pos in [(0, 0), (0, 1)]:
                 self.world.get_tile_by_index(pos).add_dead_creature(1, self.cow)
-        self.world.current_time_hours = 24
-        self.world.step()
+        self.agent.predict.return_value = 1
+        self.world.multiple_steps(4)
         self.assertEqual(len(self.world.items_step_list), 0)
 
     def test_wolf_can_eat_old_meat_until_the_25th_daily_update(self):
         tile = self.cow.tile
         tile.add_dead_creature(2, self.cow)
-        for _ in range(24):
-            self.world.current_time_hours = 24
-            self.world.step()
+        self.agent.predict.return_value = 1
+        self.world.multiple_steps(24 * 4 + 3)
+        self.assertEqual((self.world.total_steps, self.world.current_time_hours), (24, 18))
         self.assertTrue(tile.has_meat())
-        wolf = Wolf(self.agent)
+        wolf_agent = Mock(spec=Agent)
+        wolf_agent.predict.return_value = EatAround.TILE_POS_ACTION_MAPPING.index((0, -1))
+        wolf = Wolf(wolf_agent)
         self.world.add_creature(wolf, (3, 4))
         wolf.current_food = 1
-        EatAround(wolf).make_action(EatAround.TILE_POS_ACTION_MAPPING.index((0, -1)), False)
-        self.assertEqual(wolf.current_food, 6)
-        self.assertEqual(tile.all_items_dict[DeadBody.TYPE].dead_cnt, 1)
-        self.world.current_time_hours = 24
+        wolf.movement_points = 2  # Just enough for one meal before the daily update.
         self.world.step()
+        self.assertEqual(wolf.current_food, 6)
+        self.assertEqual((self.world.total_steps, self.world.current_time_hours), (25, 0))
         self.assertFalse(tile.has_meat())
 
     def test_mixed_casualties_expire_independently_on_the_same_tile(self):

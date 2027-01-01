@@ -21,10 +21,23 @@ camera, X and Z zoom, and C toggles drawing. Running `python main.py` without
 arguments selects the DQN policy with learning enabled. That mode can load and
 save model checkpoints. Use the random policy for a preview.
 
-Each day starts in the morning. The four six-hour turns use warm morning
-light, neutral afternoon light, a sunset tint and blue moonlight. The
-top-right indicator shows the day and current phase. Night lasts until
-the daily environment update. Lighting affects only the viewer and
+Click **▶** to play or **Ⅱ** to pause in the upper-right toolbar. Choose
+a speed with the buttons to its right. The highlighted speed stays selected
+while paused. **P** and **Space** also control playback.
+
+| Speed | Time per simulation step |
+| --- | --- |
+| `>` Slowest | 2 seconds |
+| `>>` Slow medium | 1.5 seconds |
+| `>>>` Medium | 1 second |
+| `>>>>` Fast | 0.5 seconds |
+| `∞` Fastest (default) | Uncapped |
+
+Each day starts in the morning. The four six-hour turns use neutral morning
+light, bright afternoon sunlight, a sunset tint and blue moonlight. The
+top-left badge shows the day number and a sun or moon icon. Advancing at night
+runs the last creature turn and the daily update together, then shows
+the next morning. Lighting affects only the viewer and
 transitions gradually during autoplay.
 
 ### Watch trained wolves and cows together
@@ -167,8 +180,9 @@ world = job.run()
 print(world.total_steps, sum(c.species_cnt for c in world.creatures))
 ```
 
-One step advances a six-hour creature turn or a daily update. Without creatures
-each step advances one day. With creatures a typical day takes five calls.
+A populated day takes four calls to `world.step()`, one per six-hour turn.
+The fourth call runs the environment update after the creatures act.
+Without creatures each call advances one day.
 `population` sets the population monitor's threshold. The monitor adds one
 stack at a time, beginning on the first daily update. Set it to zero for a
 world-only job. Use [the benchmarks](benchmarks/README.md) for identical
@@ -209,6 +223,13 @@ the food and water indices stay current. Mixed tiles and custom species use
 Python growth rules for that world until only single-species built-in tiles
 remain. See the [plant array measurements](benchmarks/plant_arrays.md).
 
+Built-in random policies pick actions without building observation arrays.
+Call `creature.get_current_obs()` for an explicit snapshot. A random policy
+subclass that overrides `predict` or `learn` gets observations by default.
+Frozen policies still make decisions, but skip learning callbacks, reward
+metadata and action arrays. The seeded native sampler handles random action
+indices using the same draw order as Python.
+
 NEAT training only needs outcome metadata after the last action of a turn.
 It sets `requires_next_observation = False` before assigning the policy, which
 allows `learn` to receive `new_obs=None` at that boundary. The next decision
@@ -218,7 +239,8 @@ distinct through `learn`. Only enable reuse for policies that release both
 frames after that call. Training also opts into `accepts_scalar_action` so
 `learn` receives the integer action directly. Other policies default to
 full transitions with independent arrays, including a one-element action
-array. Frame stacking always preserves every frame.
+array. Stacked NEAT policies reuse two contiguous windows per creature,
+advancing history once per decision. DQN replay keeps independent frames.
 
 ## Track learning progress
 
@@ -367,6 +389,9 @@ rollouts per genome. Use `--worlds 1` for a single changing world, or
 `--worlds 5` for a five-world average.
 
 At 2,000 steps per rollout, the default evaluates 6,000 steps per genome.
+Each rollout covers 500 days if creatures remain present throughout.
+Use `python -m benchmarks.profile_training --setup` to profile the selected
+NEAT learner and opponents from the JSON without saving training data.
 The existing cow benchmark is independent of the training JSON.
 Run `python -m benchmarks.profile_training --training-only` to separate world setup,
 vegetation, water, observations, actions and policy costs. Add `--checkpoint PATH`

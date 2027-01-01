@@ -44,9 +44,12 @@ class _WorldRandom(random.Random):
         return self.VERSION, (*state["key"].tolist(), state["pos"]), self.gauss_next
 
     def randint(self, a, b):
-        if (population_draw is not None and type(a) is int and a == 1
-                and type(b) is int and 0 < b <= 0x7fffffff):
-            return population_draw(self._bits.capsule, b)
+        if population_draw is not None and type(a) is int and type(b) is int:
+            if a == 1 and 0 < b <= 0x7fffffff:
+                return population_draw(self._bits.capsule, b)
+            # Action indices use the same rejection sampler with a zero origin.
+            if a == 0 and 0 <= b < 0x7fffffff:
+                return population_draw(self._bits.capsule, b + 1) - 1
         return super().randint(a, b)
 
     def getrandbits(self, k):

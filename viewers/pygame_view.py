@@ -12,15 +12,15 @@ from simulation.snapshot import VERSION, capture
 
 # Sunlight multiplier and ambient light at the left and right edges.
 _LIGHTING = (
-    ("Morning",   (255, 242, 211), (38, 23, 9), (6, 8, 13)),
-    ("Afternoon", (255, 255, 255), (0, 0, 0),   (0, 0, 0)),
+    ("Morning",   (255, 255, 255), (0, 0, 0),   (0, 0, 0)),
+    ("Afternoon", (255, 242, 211), (38, 23, 9), (6, 8, 13)),
     ("Evening",   (222, 164, 151), (13, 6, 25), (49, 16, 5)),
     ("Night",     (102, 127, 175), (4, 9, 25),  (8, 15, 33)),
 )
 
 
 def day_phase(hour):
-    # Hour 24 lasts until the daily environment update resets the clock.
+    # Older saved frames can still contain an end-of-day hour of 24.
     return min(int(hour // 6), 3)
 
 
@@ -134,14 +134,14 @@ class PygameView:
             strip.set_at((0, 0), target[1])
             strip.set_at((1, 0), target[2])
             pygame.transform.smoothscale(strip, size, self._gradient)
-        if target != _LIGHTING[1][1:]:
+        if target != _LIGHTING[0][1:]:
             self.screen.fill(target[0], special_flags=pygame.BLEND_RGB_MULT)
             self.screen.blit(self._gradient, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
     def _draw_clock(self, day, phase):
         if self._clock_key != (day, phase):
             self._clock_key = day, phase
-            text = self.clock_font.render(f"Day {day}   {_LIGHTING[phase][0]}", True, (249, 250, 255))
+            text = self.clock_font.render(f"Day {day}", True, (249, 250, 255))
             panel = pygame.Surface((text.get_width() + 46, 32), pygame.SRCALPHA)
             pygame.draw.rect(panel, (12, 21, 37, 220), panel.get_rect(), border_radius=9)
             panel.blit(text, (35, 17 - text.get_height() // 2))
@@ -161,7 +161,7 @@ class PygameView:
                 pygame.draw.line(panel, color, (12, 23), (22, 23))
             self._clock = panel
         if self.screen.get_width() >= self._clock.get_width() + 16:
-            self.screen.blit(self._clock, (self.screen.get_width() - self._clock.get_width() - 8, 8))
+            self.screen.blit(self._clock, (8, 8))
 
     def _tile(self, tile, x, y, seed, day, detailed):
         w = self.width

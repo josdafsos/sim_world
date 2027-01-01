@@ -101,12 +101,16 @@ class World:
                 self.add_creature(species(policy))
 
     def step(self):
-        """Advance one creature turn or one daily environment update."""
+        """Finish a six-hour turn, including the daily update after night.
+
+        Empty worlds skip straight to the next daily update.
+        """
         if self.verbose:
             start = time.perf_counter()
-        if self.creatures and self.current_time_hours <= 24 - self.HOURS_PER_STEP:
+        take_turn = bool(self.creatures) and self.current_time_hours < 24
+        if take_turn:
             self._step_turn()
-        else:
+        if not take_turn or self.current_time_hours >= 24:
             self._step_day()
         if self.verbose:
             print(f"Step {self.total_steps} took {time.perf_counter() - start:.4f} seconds")

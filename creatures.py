@@ -17,6 +17,9 @@ class Animal(Creature):
 
     def _new_decision_frames(self):
         if type(self).get_current_obs is Animal.get_current_obs and self.VISION_DISTANCE == 1:
+            if self._memory_frame_stack > 1:
+                size = self._memory_frame_stack * self.OBSERVATION_SPACE[0]
+                return np.zeros(size), np.zeros(size)
             return np.empty(42), np.empty(42)
         return None
 

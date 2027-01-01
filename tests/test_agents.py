@@ -2,12 +2,12 @@ import multiprocessing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.support import SimulationTest, empty_world
+from tests.support import SimulationTest, empty_world, seed_world
 
 import neat
 import numpy as np
 
-from agents.agents import NeatCow, NeatWolf, RandomCow
+from agents.agents import NeatCow, NeatWolf, RandomCow, RandomWolf
 from creature_actions import EatAround
 from creatures import Cow, Wolf
 from graphics import graphics
@@ -34,17 +34,88 @@ class AgentTests(SimulationTest):
                 self.assertTrue(np.isfinite(creature.observation).all())
                 self.assertEqual(len(creature._action_mapping_tuple), actions)
 
-    def test_random_cow_can_complete_a_turn_including_learning_callback(self):
+    def test_random_stacks_need_no_frames_outcomes_or_learning_calls(self):
+        for cls, agent_type, sleep in [(Cow, RandomCow, 1), (Wolf, RandomWolf, 9)]:
+            world = empty_world()
+            policy = agent_type()
+            stack = cls(policy)
+            with (patch.object(cls, "get_current_obs", side_effect=AssertionError),
+                  patch.object(cls, "_outcome", side_effect=AssertionError),
+                  patch.object(policy, "learn", side_effect=AssertionError),
+                  patch("agents.agents.random.randint", return_value=sleep) as draw):
+                world.add_creature(stack, (3, 3))
+                world.step()
+            draw.assert_called_once_with(0, policy.action_space - 1)
+            self.assertIsNone(stack.observation)
+            self.assertEqual(stack.get_current_obs().shape, (42,))
+
+    def test_custom_random_callback_retains_full_transition(self):
+        class Recorder(RandomCow):
+            def learn(self, *args):
+                self.transition = args
+
         world = empty_world()
-        agent = RandomCow()
-        cow = Cow(agent, texture=(255, 255, 255))
-        world.add_creature(cow, (3, 3))
-        with patch("agents.agents.random.randint", return_value=1):  # sleep
+        policy = Recorder()
+        world.add_creature(Cow(policy), (3, 3))
+        with patch("agents.agents.random.randint", return_value=1):
             world.step()
-        self.assertEqual(world.current_time_hours, world.HOURS_PER_STEP)
+        old, new, action, metadata = policy.transition
+        self.assertEqual((old.shape, new.shape), ((42,), (42,)))
+        self.assertFalse(np.shares_memory(old, new))
+        np.testing.assert_array_equal(action, [1])
+        self.assertEqual(metadata["species_cnt"], 5)
+
+    def test_frozen_wolf_advances_frames_without_transition_bookkeeping(self):
+        policy = NeatWolf(None, learning_enabled=False)
+        wolf = Wolf(policy)
+        world = empty_world()
+        with (patch.object(wolf, "_outcome", side_effect=AssertionError),
+              patch.object(policy, "learn", side_effect=AssertionError),
+              patch.object(policy, "predict", return_value=9)):
+            world.add_creature(wolf, (3, 3))
+            world.multiple_steps(2)
+        self.assertEqual(np.count_nonzero(wolf.observation.reshape(5, 42)[:, 0]), 3)
+        self.assertEqual(policy.sum_steps, 0)
 
 
 class NeatTests(SimulationTest):
+    def test_reused_wolf_windows_match_owned_frames_across_turns_and_splits(self):
+        def replay(reuse, learning):
+            seed_world(72)
+            world = empty_world()
+            policy = NeatWolf(None, learning_enabled=learning)
+            policy.requires_next_observation = False
+            policy.reuse_observation_frames = reuse
+            wolf = Wolf(policy)
+            world.add_creature(wolf, (3, 3))
+            wolf.tile.add_dead_creature(1, Cow(None))
+            frames, buffers = [], set()
+            actions = iter([4, 9, 9, 18, 9, 9, 9, 9])  # eat, sleep, split, fill the window
+
+            def predict(obs):
+                frames.append(obs.copy())
+                buffers.add(id(obs))
+                return next(actions)
+
+            with patch.object(policy, "predict", side_effect=predict):
+                for _ in range(6):
+                    wolf.make_actions()
+            child = world.creatures[1]
+            self.assertEqual(np.count_nonzero(child.observation.reshape(5, 42)[:, 0]), 1)
+            if reuse:
+                self.assertEqual(len(buffers), 2)
+                self.assertIsNone(wolf.observation)
+                for a in wolf._decision_frames:
+                    for b in child._decision_frames:
+                        self.assertFalse(np.shares_memory(a, b))
+            return frames, policy.sum_reward
+
+        for learning in (True, False):
+            expected, score = replay(False, learning)
+            actual, result = replay(True, learning)
+            np.testing.assert_array_equal(actual, expected)
+            self.assertEqual(result, score)
+
     def test_wolf_rewards_only_consumed_food_and_combines_it_with_births(self):
         world = empty_world()
         rewards = []

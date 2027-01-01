@@ -7,6 +7,7 @@ import json
 import platform
 from contextlib import contextmanager
 from time import perf_counter_ns
+from unittest.mock import patch
 
 import numpy as np
 
@@ -30,10 +31,12 @@ def cases():
 class CountingRandomCow(RandomCow):
     """Keep the real random policy and count completed transitions."""
 
+    requires_observation = False
     actions = 0
 
-    def learn(self, old_obs, new_obs, action, metadata=None):
+    def predict(self, obs):
         self.actions += 1
+        return super().predict(obs)
 
 
 def state_digest(world, *, decimals=None):
@@ -82,22 +85,27 @@ def scenario(snapshot, with_cows):
 
 
 def advance(world, days, *, timed=False):
-    daily_ns = turn_ns = turns = 0
-    end_day = world.total_steps + days
-    while world.total_steps < end_day:
-        day = world.total_steps
+    # A night step includes both phases. Measure the actual turns so the
+    # fourth turn is counted even when it finishes a day or kills the last cow.
+    turn_ns = turns = 0
+    step_turn = world._step_turn
+
+    def counted_turn():
+        nonlocal turns, turn_ns
+        turns += 1
         if timed:
             start = perf_counter_ns()
-        world.step()
+        step_turn()
+        if timed:
+            turn_ns += perf_counter_ns() - start
+
+    end_day = world.total_steps + days
+    with patch.object(world, "_step_turn", counted_turn):
+        start = perf_counter_ns() if timed else 0
+        while world.total_steps < end_day:
+            world.step()
         elapsed = perf_counter_ns() - start if timed else 0
-        # A call advances either six hours of creature activity or the daily
-        # environment. Classify the actual work, including extinction.
-        if world.total_steps == day:
-            turn_ns += elapsed
-            turns += 1
-        else:
-            daily_ns += elapsed
-    return turns, {"daily_ns": daily_ns, "turn_ns": turn_ns}
+    return turns, {"daily_ns": elapsed - turn_ns, "turn_ns": turn_ns}
 
 
 def run_sample(snapshot, with_cows, days):

@@ -22,6 +22,7 @@ from agents.neat_checkpoint import load_best_genome, latest_checkpoint, viewer_c
 from agents.neat_inference import build_network
 from agents.rewards import read_rewards
 from agents.training_setup import DEFAULT_SETUP, load_setup
+from benchmarks.profile_training import measure
 from creatures import Cow, Wolf
 from simulation.snapshot import capture
 from tests.support import SimulationTest
@@ -204,6 +205,20 @@ class TrainingSetupTests(SimulationTest):
         del self.agents["neat_cow"]["on_missing_checkpoint"]
         with self.assertRaises(FileNotFoundError):
             self.load()
+
+    def test_setup_profiler_preserves_wolf_and_random_opponent_behavior(self):
+        self.wolf["spawn"] = ["random_cow"]
+        scenario, _ = self.load()
+        pop = train_agents.new_population(spec=scenario.trainee)
+        genome = pop.population[1]
+        score, rewards = train_agents.evaluate_worlds(genome, pop.config, (42,), scenario=scenario,
+                                                      collect_rewards=True)
+        with patch.object(Cow, "get_current_obs", side_effect=AssertionError):
+            report = measure(genome, pop.config, scenario.rollout.steps, (42,), scenario=scenario)
+        self.assertEqual(report["fitness"], score)
+        self.assertEqual(report["counts"]["actions"], len(rewards))
+        self.assertGreater(report["counts"]["random_actions"], 0)
+        self.assertEqual(report["counts"]["turns"], scenario.rollout.steps)
 
     def test_trainer_resumes_only_the_wolf_and_keeps_cow_logs_separate(self):
         with redirect_stdout(StringIO()):

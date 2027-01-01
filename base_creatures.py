@@ -133,7 +133,8 @@ class Creature:
         else:
             self.tile = tile
             self.world = tile.world
-        self._update_obs()
+        if self._needs_obs:
+            self._update_obs()
 
     def set_agent(self, agent):
         self._agent = agent
@@ -141,18 +142,28 @@ class Creature:
         # belong to the shared policy, including for stacks created by splits.
         self._controller = agent.for_stack() if hasattr(type(agent), "for_stack") else agent
         self._memory_frame_stack = 1
+        self._needs_obs = getattr(agent, "requires_observation", True) is not False
+        self._record_transitions = getattr(agent, "learning_enabled", True) is not False
+        if not self._needs_obs:
+            self.observation = None
         self._needs_next_obs = getattr(agent, "requires_next_observation", True) is not False
         self._scalar_action = getattr(agent, "accepts_scalar_action", False) is True
         self._observation_buffer = None
         self._decision_frames = None
+        self._current_window = None
         if isinstance(agent, MemoryFrameStack) and agent.get_memory_frame_stack_length() > 1:
-            self._needs_next_obs = True
             self._memory_frame_stack = agent.get_memory_frame_stack_length()
+        if getattr(agent, "reuse_observation_frames", False) is True:
+            self._decision_frames = self._new_decision_frames()
+        if self._memory_frame_stack > 1 and self._decision_frames is not None:
+            self._current_window = self._decision_frames[0]
+            self.observation = None
+        elif self._memory_frame_stack > 1:
+            # Replay consumers retain their own copy of every full observation.
+            self._needs_next_obs = True
             self._observation_buffer = deque(maxlen=self._memory_frame_stack)
             for _ in range(self._memory_frame_stack):
                 self._observation_buffer.append(np.zeros(self.OBSERVATION_SPACE))
-        elif getattr(agent, "reuse_observation_frames", False) is True:
-            self._decision_frames = self._new_decision_frames()
 
     def _new_decision_frames(self):
         """Only observations with a complete in-place writer support reuse."""
@@ -193,9 +204,12 @@ class Creature:
             warnings.warn("a creature with no _agent was requested to make an action")
             return
 
+        # A recurrent controller can be frozen even when the shared policy learns.
+        self._record_transitions = getattr(self._agent, "learning_enabled", True) is not False
+        need_final_frame = self._needs_next_obs and (self._record_transitions or self._memory_frame_stack > 1)
         # Other stacks and the daily environment update can change what we see.
-        # Refresh the latest frame without advancing memory twice per decision.
-        self._update_obs(refresh=True)
+        if self._needs_obs:
+            self._update_obs(refresh=True)
         has_done_action = False
         while self.species_cnt > 0 and self.days_since_death < 1:
             old_obs = self.observation
@@ -207,15 +221,16 @@ class Creature:
             is_final_action = action.make_action(action_option_number, has_done_action)
             finished = (is_final_action or self.movement_points < 1e-4 or
                         self.species_cnt < 1 or self.days_since_death > 0)
-            if finished and not self._needs_next_obs:
-                # The next decision always refreshes the frame. Only the
-                # outcome is needed by policies that opt out of replay.
-                self.observation = None
-                self._obs_metadata_dict = self._outcome()
-            else:
+            if self._needs_obs and (not finished or need_final_frame):
                 self._update_obs()
-            learning_action = action_idx if self._scalar_action else np.array((action_idx,))
-            self._agent.learn(old_obs, self.observation, learning_action, self._obs_metadata_dict)
+            else:
+                # Defer the next frame until the environment and other stacks have acted.
+                self.observation = None
+                if self._record_transitions:
+                    self._obs_metadata_dict = self._outcome()
+            if self._record_transitions:
+                learning_action = action_idx if self._scalar_action else np.array((action_idx,))
+                self._agent.learn(old_obs, self.observation, learning_action, self._obs_metadata_dict)
             self.species_cnt_change = 0
             self.births_since_action = 0
             has_done_action = True
@@ -286,15 +301,28 @@ class Creature:
         if self._decision_frames is not None:
             first, second = self._decision_frames
             # Keep old_obs intact until learn returns, including multi-action turns.
-            self.observation = self.get_current_obs(second if self.observation is first else first)
+            if self._current_window is None:
+                self.observation = self.get_current_obs(second if self.observation is first else first)
+            else:
+                width = self.OBSERVATION_SPACE[0]
+                # A deferred frame advances history once. A refresh of a frame
+                # already built at spawn or after an action only replaces its tail.
+                if not refresh or self.observation is None:
+                    target = second if self._current_window is first else first
+                    target[:-width] = self._current_window[width:]
+                    self._current_window = target
+                self.get_current_obs(self._current_window[-width:])
+                self.observation = self._current_window
             # A pre-decision refresh only feeds predict(). The outcome is
             # recorded after the action, when learn() can consume it.
-            if not refresh:
+            if self._record_transitions and not refresh:
                 self._obs_metadata_dict = self._outcome()
             return
+        # Custom frame builders can add metadata. Never mutate a previous transition.
         self._obs_metadata_dict = {}
         frame = self.get_current_obs()
-        self._obs_metadata_dict.update(self._outcome())
+        if self._record_transitions and not refresh:
+            self._obs_metadata_dict.update(self._outcome())
         if self._memory_frame_stack == 1:
             self.observation = frame
         else:

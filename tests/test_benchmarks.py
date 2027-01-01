@@ -89,11 +89,11 @@ class BenchmarkTests(SimulationTest):
                 result = profile_case(30, with_cows, 1, 1, expected)
                 phases = result["phase_ms_per_day"]
                 self.assertAlmostEqual(sum(phases.values()), result["ms_per_day"])
-                self.assertEqual(phases["observations"] > 0, with_cows)
+                self.assertEqual(phases["observations"], 0)
                 self.assertEqual(phases["other_turn"] > 0, with_cows)
                 functions = {row["function"] for row in result["profile"]}
                 self.assertIn("prepare_growth", functions)
-                self.assertEqual("get_current_obs" in functions, with_cows)
+                self.assertNotIn("get_current_obs", functions)
 
     def test_comparison_flags_different_work_even_when_time_improves(self):
         baseline = dict(map_sha256="map", final_sha256="end", actions=100,

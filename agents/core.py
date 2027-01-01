@@ -8,6 +8,8 @@ class Agent:
     Base class of any agent. Must be inherited by any agent implementation.
     Any agent must implement own predict function. Implementation of learn function is optional.
     """
+    # Opt out only when both predict and learn accept None for observations.
+    requires_observation = True
     # Opt out only if learn accepts new_obs=None at the end of a turn.
     requires_next_observation = True
     # Opt in only when predict and learn release both frames after each transition.

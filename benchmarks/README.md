@@ -105,7 +105,9 @@ them. Use `--baseline candidate.json` to check against that file.
 
 ## Finding bottlenecks
 
-The [latest comparison](turns_and_soil.md) covers compiled NEAT action
+The [wolf training comparison](wolf_turns.md) measures random and frozen
+NEAT opponents, native action draws and stacked decision buffers.
+The [previous comparison](turns_and_soil.md) covers compiled NEAT action
 selection, per-turn allocations and batched soil updates.
 
 The [native batch comparison](native_batches.md) covers erosion detection, indexed
@@ -131,7 +133,16 @@ benchmarks. It runs locally without training or saving checkpoints.
 python -m benchmarks.profile_training --json training.json
 python -m benchmarks.profile_training --reference --json reference.json
 python -m benchmarks.profile_training --training-only --checkpoint neat-checkpoint-100 --json winner.json
+python -m benchmarks.profile_training --setup training_setup.json --json wolf.json
 ```
+
+With `--setup`, the profiler uses the selected NEAT learner, its opponents,
+world settings and worlds per generation. It uses generation zero of the
+configured seed schedule, defaulting to seed 42 when the seed is null.
+It samples three fresh genomes unless you supply `--checkpoint`. It never
+resumes a run or writes to the model folders. The action phase combines
+both species. Opponent observation and turn times are separate when the
+opponent is a different species.
 
 Add `--recurrent` to both commands to compare recurrent policies.
 See the [inference results](inference.md) for timings and parity checks.
@@ -183,7 +194,8 @@ uses [JIT movement](../README.md#jit-for-training-workers) and
 The phase columns add up to the total time per simulated day. The report
 selects the median trial by total time. Growth includes moisture sampling,
 growth and plant deaths. Water includes erosion. Observations include frame
-building and metadata during creature turns. Respawn observations count
+building and metadata during creature turns. The random-cow workload now
+builds zero policy observations. Respawn observations count
 toward other daily work. Other turn time includes decisions and actions.
 
 Use the phase timers to compare costs and the function pass to locate the
@@ -215,10 +227,10 @@ after a change with `--compare before.json --json after-timing.json`.
 The daily phase includes seed spreading. The creature
 turn phase runs separately and can fluctuate independently.
 
-Each timed call uses `perf_counter_ns()` around `Terrain.step()`. Without
-creatures a call advances a day. With creatures a typical day has four
-six-hour turns followed by the daily update. Comparing calls per second would
-give the two modes different units of work.
+Without creatures a call advances a day. With creatures the fourth six-hour
+turn and the daily update share one call. The benchmark times each creature
+turn inside the simulation loop and subtracts their combined duration from
+the full run to get daily environment and scheduling costs.
 
 | Metric | Meaning |
 | --- | --- |

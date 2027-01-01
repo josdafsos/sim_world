@@ -48,7 +48,7 @@ class ObservationTests(SimulationTest):
             np.testing.assert_array_equal(first, original)
             self.observe()
             self.assertEqual(work["movement_costs"], 9)
-            self.world.step()  # daily update
+            self.assertEqual(self.world.total_steps, 1)
             self.assertIsNone(self.world.movement_cache)
             self.observe()
             self.assertEqual(work["movement_costs"], 18)

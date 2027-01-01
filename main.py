@@ -17,10 +17,12 @@ from agents.rewards import DEFAULT_REWARD_WINDOW
 from creatures import Cow
 from graphics import graphics
 from terrain import Terrain
+from viewers.playback import PlaybackControls
 
 
 def run(world):
     idle_clock = pygame.time.Clock()
+    playback = PlaybackControls(world.screen)
     last_render = -50
     while True:
         for event in pygame.event.get():
@@ -28,8 +30,10 @@ def run(world):
                 return
             if event.type in (pygame.KEYDOWN, pygame.KEYUP):
                 keyboard_actions.parse_actions(world, event.key, event.type == pygame.KEYDOWN)
+            elif world.enable_visualization and playback.handle_event(event):
+                world.autoplay = not world.autoplay
 
-        if world.autoplay:
+        if playback.should_step(pygame.time.get_ticks(), world.autoplay):
             world.step()
         else:
             idle_clock.tick(60)
@@ -38,6 +42,7 @@ def run(world):
         if world.enable_visualization and now - last_render >= 50:
             world.screen.fill((0, 0, 0))
             world.draw()
+            playback.draw(world.screen, playing=world.autoplay)
             pygame.display.flip()
             last_render = now
 
