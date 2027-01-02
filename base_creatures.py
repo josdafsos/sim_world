@@ -9,16 +9,14 @@ import warnings
 from collections import deque
 
 from agents.core import MemoryFrameStack
-from simulation.movement import walk_swim_cost
 
 
 def get_movement_difficulty_walk_swim(tile_initial, tile_to_move) -> float:
     """ Computes movement required for an amphibious animal to move"""
 
     world = tile_initial.world
-    return walk_swim_cost(world.height_mat, world.water_relative_height, world.moisture_level_mat,
-                          tile_initial.in_map_position, tile_to_move.in_map_position,
-                          tile_initial.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3)
+    return world.walk_swim_cost(tile_initial.in_map_position, tile_to_move.in_map_position,
+                                tile_initial.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3)
 
 
 class Creature:
@@ -150,11 +148,18 @@ class Creature:
         self._scalar_action = getattr(agent, "accepts_scalar_action", False) is True
         self._observation_buffer = None
         self._decision_frames = None
+        self._direct_input = None
+        self._live_predictor = None
         self._current_window = None
         if isinstance(agent, MemoryFrameStack) and agent.get_memory_frame_stack_length() > 1:
             self._memory_frame_stack = agent.get_memory_frame_stack_length()
         if getattr(agent, "reuse_observation_frames", False) is True:
             self._decision_frames = self._new_decision_frames()
+            if self._decision_frames is not None and self._memory_frame_stack == 1:
+                frame = getattr(self._controller, "decision_input", None)
+                if isinstance(frame, np.ndarray) and frame.shape == self.OBSERVATION_SPACE:
+                    self._direct_input = frame
+                    self._live_predictor = getattr(self._controller, "live_predictor", None)
         if self._memory_frame_stack > 1 and self._decision_frames is not None:
             self._current_window = self._decision_frames[0]
             self.observation = None
@@ -198,20 +203,47 @@ class Creature:
             print(f"creature {self} acts")
 
         # Another creature may have killed this stack earlier in the turn.
-        if self.species_cnt < 1 or self.days_since_death > 0:
+        if self._species_cnt < 1 or self.days_since_death > 0:
             return
         if self._agent is None:
             warnings.warn("a creature with no _agent was requested to make an action")
             return
 
         # A recurrent controller can be frozen even when the shared policy learns.
-        self._record_transitions = getattr(self._agent, "learning_enabled", True) is not False
-        need_final_frame = self._needs_next_obs and (self._record_transitions or self._memory_frame_stack > 1)
+        record = self._record_transitions = getattr(self._agent, "learning_enabled", True) is not False
+        observe = self._needs_obs
+        live = self._live_predictor is not None and "predict" not in vars(self._controller)
+        if not record and not self.verbose and (not observe or live):
+            # Both modes can dispatch without building any transitions. Draw
+            # random actions one at a time, interleaved with world events.
+            controller = self._controller
+            actions = self._action_mapping_tuple
+            acted = False
+            if observe:
+                action_idx = self._predict_live()
+            while True:
+                if not observe:
+                    action_idx = controller.predict(None)
+                action, option = actions[action_idx]
+                self.ate_food = False
+                stop = action.make_action(option, acted)
+                finished = stop or self.movement_points < 1e-4 or self._species_cnt < 1 or self.days_since_death > 0
+                if observe:
+                    if finished:
+                        self.observation = None
+                    else:
+                        # The next frame includes the population change before reset.
+                        action_idx = self._predict_live()
+                self.species_cnt_change = self.births_since_action = 0
+                if finished:
+                    return
+                acted = True
+        need_final_frame = self._needs_next_obs and (record or self._memory_frame_stack > 1)
         # Other stacks and the daily environment update can change what we see.
-        if self._needs_obs:
+        if observe:
             self._update_obs(refresh=True)
         has_done_action = False
-        while self.species_cnt > 0 and self.days_since_death < 1:
+        while True:
             old_obs = self.observation
             action_idx = self._controller.predict(old_obs)
             action, action_option_number = self._action_mapping_tuple[action_idx]
@@ -220,25 +252,27 @@ class Creature:
             self.ate_food = False
             is_final_action = action.make_action(action_option_number, has_done_action)
             finished = (is_final_action or self.movement_points < 1e-4 or
-                        self.species_cnt < 1 or self.days_since_death > 0)
-            if self._needs_obs and (not finished or need_final_frame):
+                        self._species_cnt < 1 or self.days_since_death > 0)
+            if observe and (not finished or need_final_frame):
                 self._update_obs()
-            else:
+            elif observe or record:
                 # Defer the next frame until the environment and other stacks have acted.
                 self.observation = None
-                if self._record_transitions:
+                if record:
                     self._obs_metadata_dict = self._outcome()
-            if self._record_transitions:
+            if record:
                 learning_action = action_idx if self._scalar_action else np.array((action_idx,))
                 self._agent.learn(old_obs, self.observation, learning_action, self._obs_metadata_dict)
+                # A custom learning callback can also end a stack's turn.
+                finished = finished or self._species_cnt < 1 or self.days_since_death > 0
             self.species_cnt_change = 0
             self.births_since_action = 0
-            has_done_action = True
             if finished:
-                break
+                return
+            has_done_action = True
 
     def apply_damage(self, damage: float):
-        if self.species_cnt <= 0 or self.days_since_death > 0:
+        if self._species_cnt <= 0 or self.days_since_death > 0:
             return
         self.current_hp -= damage
         if self.current_hp < 0.001:
@@ -298,6 +332,9 @@ class Creature:
 
     def _update_obs(self, *, refresh=False) -> None:
         """Record one observation and its outcome independently of frame stacking."""
+        if self._direct_input is not None and not self._record_transitions:
+            self.observation = self.get_current_obs(self._direct_input)
+            return
         if self._decision_frames is not None:
             first, second = self._decision_frames
             # Keep old_obs intact until learn returns, including multi-action turns.

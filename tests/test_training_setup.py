@@ -19,7 +19,7 @@ import train_agents
 import utils
 from agents.agents import NeatWolf, RandomCow
 from agents.neat_checkpoint import load_best_genome, latest_checkpoint, viewer_checkpoint
-from agents.neat_inference import build_network
+from agents.neat_inference import _live_action, build_network
 from agents.rewards import read_rewards
 from agents.training_setup import DEFAULT_SETUP, load_setup
 from benchmarks.profile_training import measure
@@ -181,7 +181,7 @@ class TrainingSetupTests(SimulationTest):
                 first.new_day()
             first.make_actions()
             first.make_actions()
-        self.assertEqual((policy.sum_steps, policy.sum_reward), (2, 0.5))
+        self.assertEqual((policy.sum_steps, policy.sum_reward), (2, 0.05))
         self.assertEqual(np.count_nonzero(first.observation.reshape(5, 42)[:, 0]), 3)
         self.assertEqual(np.count_nonzero(second.observation.reshape(5, 42)[:, 0]), 1)
         world.reset()
@@ -205,6 +205,22 @@ class TrainingSetupTests(SimulationTest):
         del self.agents["neat_cow"]["on_missing_checkpoint"]
         with self.assertRaises(FileNotFoundError):
             self.load()
+
+    def test_profiler_counts_frozen_opponents_without_disabling_fusion(self):
+        with redirect_stdout(StringIO()):
+            self.save_cow()
+            scenario, _ = self.load()
+        pop = train_agents.new_population(spec=scenario.trainee)
+        genome = pop.population[1]
+        score, rewards = train_agents.evaluate_worlds(genome, pop.config, (42,), scenario=scenario,
+                                                      collect_rewards=True)
+        with patch("agents.neat_inference._live_action", wraps=_live_action) as fused:
+            report = measure(genome, pop.config, scenario.rollout.steps, (42,), scenario=scenario)
+        self.assertEqual(report["fitness"], score)
+        self.assertEqual(report["counts"]["actions"], len(rewards))
+        self.assertGreater(report["counts"]["opponent_actions"], 0)
+        self.assertEqual(report["counts"]["opponent_actions"], fused.call_count)
+        self.assertIn("opponent_live_inference", report["seconds"])
 
     def test_setup_profiler_preserves_wolf_and_random_opponent_behavior(self):
         self.wolf["spawn"] = ["random_cow"]

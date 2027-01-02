@@ -3,6 +3,7 @@
 import random
 
 from agents.core import Agent, EvolBaseClass, MemoryFrameStack
+from simulation.random_stream import has_native_stream
 import creatures
 
 
@@ -17,6 +18,10 @@ class RandomAgent(Agent):
         self.rng = random if rng is None else rng
         _, self.action_space = self.species.get_observation_action_spaces()
         self.learning_enabled = type(self).learn is not Agent.learn
+        self._native_randint = None
+        if (has_native_stream(self.rng, getattr(self.rng, "random", None))
+                and self.rng.draw_action is not None and 0 < self.action_space <= 0x7fffffff):
+            self._native_randint = self.rng.randint
 
     @property
     def requires_observation(self):
@@ -24,6 +29,9 @@ class RandomAgent(Agent):
         return type(self).predict is not RandomAgent.predict or self.learning_enabled
 
     def predict(self, obs) -> int:
+        # Keep overrides and instrumentation installed after construction live.
+        if self._native_randint is not None and self.rng.randint == self._native_randint:
+            return self.rng.draw_action(self.action_space)
         return self.rng.randint(0, self.action_space - 1)
 
 
@@ -46,8 +54,17 @@ class NeatAgent(MemoryFrameStack, EvolBaseClass):
         self.model = model
 
     def for_stack(self):
-        from agents.neat_inference import stack_network
+        from agents.neat_inference import CompiledNetwork, stack_network
 
+        if (not self.learning_enabled and self.reuse_observation_frames
+                and self.get_memory_frame_stack_length() == 1
+                and isinstance(self.model, CompiledNetwork) and not self.model.recurrent):
+            # Only the graph is shared. A split must never overwrite its parent's frame.
+            controller = type(self)(self.model.fresh(), frame_stack=1, learning_enabled=False)
+            controller.decision_input = controller.model.input_frame
+            if type(self).predict is NeatAgent.predict:
+                controller.live_predictor = controller.model.activate_live
+            return controller
         model = stack_network(self.model)
         if model is self.model:
             return self
@@ -85,7 +102,7 @@ class NeatWolf(NeatAgent):
         change = metadata["species_cnt_change"]
         births = max(change, metadata.get("births", 0))
         deaths = births - change
-        return 0.5 * births - deaths + (0.1 if metadata.get("ate_food") else 0.0)
+        return 0.05 * births - deaths + (0.1 if metadata.get("ate_food") else 0.0)
 
 
 def __getattr__(name):

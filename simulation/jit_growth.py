@@ -74,10 +74,22 @@ def _sample_water(water, axes, i, j):
 
 
 @njit(cache=True)
-def _plan(indices, water, axes, moisture, depth, kind, size, nutrition, rules):
+def active_indices(presence, indices):
+    """Write occupied slots in the same order as flatnonzero, including wrapped maps."""
+    if indices.size < presence.size:
+        raise ValueError("Active plant buffer must cover the whole map")
+    n = 0
+    for i in range(presence.size):
+        if presence.flat[i] != 0:
+            indices[n] = i
+            n += 1
+    return indices[:n]
+
+
+@njit(cache=True)
+def _plan(indices, water, axes, moisture, depth, kind, size, nutrition, rules, blocks):
     """Each row gives an end index, random() count and whether randint is certain."""
     grass_min, cactus_min, dry, wet, _, _ = rules
-    blocks = np.empty((len(indices) + 1, 3), dtype=np.intp)
     n = draws = 0
     for j, i in enumerate(indices):
         total = _sample_water(water, axes, i, j)
@@ -209,10 +221,12 @@ def grow(grid, indices, water, depth, shape, draw):
                 grid.handles[i]._delete_plant()
         return
 
-    blocks = _plan(indices, water, axes, grid.moisture, depth, grid.kind, grid.size, grid.nutrition, rules)
     if grid.growth_draws is None:
         # At most two random() values and one population loss per occupied slot.
         grid.growth_draws = np.empty(3 * deaths.size)
+        grid.growth_blocks = np.empty((deaths.size + 1, 3), dtype=np.intp)
+    blocks = _plan(indices, water, axes, grid.moisture, depth, grid.kind, grid.size, grid.nutrition,
+                   rules, grid.growth_blocks)
     draws = grid.growth_draws
     randint = rng.randint
     start = used = 0

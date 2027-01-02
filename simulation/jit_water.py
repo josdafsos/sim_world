@@ -3,11 +3,16 @@
 import numpy as np
 from numba import njit
 
+from .hydrology import SHIFTS
+
 
 @njit(cache=True)
-def erosion_targets(change, outgoing):
+def erosion_targets(change, outgoing, indices=None):
     """Partition flat row-major indices into sand and rock in one pass."""
-    indices = np.empty(change.size, dtype=np.intp)
+    if indices is None:
+        indices = np.empty(change.size, dtype=np.intp)
+    elif indices.size != change.size:
+        raise ValueError("Erosion needs one index per cell")
     left, right = 0, change.size
     for i in range(change.size):
         delta = change[i] * 3e-4
@@ -25,40 +30,53 @@ def erosion_targets(change, outgoing):
 
 
 @njit(inline="always")
-def _neighbors(y, x, rows, cols):
-    # Negative indices wrap. Keep duplicate directions on one- and two-cell
-    # axes, and preserve hydrology.SHIFTS order (west, east, north, south).
-    return ((y, x - 1), (y, 0 if x + 1 == cols else x + 1),
-            (y - 1, x), (0 if y + 1 == rows else y + 1, x))
+def _wrap_edges(plane):
+    """Refresh the one-cell border. Cardinal flow never reads the corners."""
+    for x in range(1, plane.shape[1] - 1):
+        plane[0, x] = plane[-2, x]
+        plane[-1, x] = plane[1, x]
+    for y in range(1, plane.shape[0] - 1):
+        plane[y, 0] = plane[y, -2]
+        plane[y, -1] = plane[y, 1]
 
 
 @njit(cache=True)
-def water_flow(terrain, depth, moisture, absorption, plants, sources, flow_rate, threshold, scale):
-    height = terrain + depth
-    rows, cols = height.shape
-    rate = np.empty_like(height)
-    outgoing = np.empty_like(height)
-    difference = np.empty_like(height)
+def water_flow(terrain, depth, moisture, absorption, plants, sources, flow_rate, threshold, scale,
+               buffers=None):
+    rows, cols = terrain.shape
+    if buffers is None:
+        buffers = (np.empty((2, rows + 2, cols + 2), dtype=terrain.dtype),
+                   np.empty((2, rows, cols), dtype=terrain.dtype))
+    if buffers[0].shape != (2, rows + 2, cols + 2) or buffers[1].shape != (2, rows, cols):
+        raise ValueError("Water buffers must match the terrain and its wrapped border")
+    height, rate = buffers[0]
+    outgoing, difference = buffers[1]
     for y in range(rows):
         for x in range(cols):
-            level = height[y, x]
+            height[y + 1, x + 1] = terrain[y, x] + depth[y, x]
+    _wrap_edges(height)
+    for y in range(rows):
+        for x in range(cols):
+            level = height[y + 1, x + 1]
             available = moisture[y, x] * flow_rate
             destinations = 1  # source retains one share
             total = 0.0
-            for pos in _neighbors(y, x, rows, cols):
-                if height[pos] < level:
-                    total += available
-                    destinations += 1
-            rate[y, x] = available / destinations
+            for dy, dx in SHIFTS:
+                lower = height[y + 1 + dy, x + 1 + dx] < level
+                total += available if lower else 0.0
+                destinations += lower
+            rate[y + 1, x + 1] = available / destinations
             outgoing[y, x] = total / destinations
 
     # All neighbor reads now come from the old heights and rates, so it is
     # safe to update the two public water arrays in place.
+    _wrap_edges(rate)
     for y in range(rows):
         for x in range(cols):
-            level = height[y, x]
+            level = height[y + 1, x + 1]
             incoming = 0.0
-            for pos in _neighbors(y, x, rows, cols):
+            for dy, dx in SHIFTS:
+                pos = (y + 1 + dy, x + 1 + dx)
                 if height[pos] > level:
                     incoming += rate[pos]
             delta = incoming - outgoing[y, x]

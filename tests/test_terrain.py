@@ -140,9 +140,18 @@ class TerrainTests(SimulationTest):
                     for world in (expected, actual):
                         getattr(world, field)[:] = values
                 moisture, depth = actual.moisture_level_mat, actual.water_relative_height
+                buffers = indices = None
                 for _ in range(10):
+                    if buffers is not None:
+                        for planes in buffers:
+                            planes.fill(np.nan)
+                        indices.fill(-1)
                     expected.step_water_mat()
                     actual.step_water_mat()
+                    if buffers is None:
+                        buffers, indices = actual._flow_buffers, actual._erosion_indices
+                    self.assertIs(actual._flow_buffers, buffers)
+                    self.assertIs(actual._erosion_indices, indices)
                     np.testing.assert_array_equal(moisture, expected.moisture_level_mat)
                     np.testing.assert_array_equal(depth, expected.water_relative_height)
                     np.testing.assert_array_equal(actual.height_mat, expected.height_mat)
@@ -150,6 +159,9 @@ class TerrainTests(SimulationTest):
                 self.assertIs(moisture, actual.moisture_level_mat)
                 self.assertIs(depth, actual.water_relative_height)
                 self.assertEqual(encode(tiles(actual)), encode(tiles(expected)))
+                actual.reset()
+                self.assertIsNone(actual._flow_buffers)
+                self.assertIsNone(actual._erosion_indices)
 
     def test_flooding_a_destination_increases_movement_cost(self):
         world = empty_world()

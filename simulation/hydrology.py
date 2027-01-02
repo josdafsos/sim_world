@@ -107,17 +107,22 @@ def step_water(world):
     if world.water_flow is None:
         flow_difference, flow_out = _numpy_flow(world)
     else:
+        if world._flow_buffers is None:
+            rows, cols = world.map_size
+            world._flow_buffers = (np.empty((2, rows + 2, cols + 2)), np.empty((2, rows, cols)))
         flow_difference, flow_out = world.water_flow(
             world.height_mat, world.water_relative_height, world.moisture_level_mat,
             world.absorbtion_coeff_mat, world.vegetation_presence_map, world.water_source_mat,
             Water.FLOW_RATE_TIME_CONSTANT, Water.MOISTURE_LEVEL_TO_RISE_HEIGHT,
-            Water.MOISTURE_TO_WATER_LEVEL_COEFF)
+            Water.MOISTURE_TO_WATER_LEVEL_COEFF, world._flow_buffers)
 
     # Keep NumPy's tanh for identical erosion values on both paths.
-    change = np.tanh(flow_difference).ravel()
+    change = np.tanh(flow_difference, out=flow_difference).ravel()
     outgoing = flow_out.ravel()
     if world.erosion_targets is not None:
-        sand, rock = world.erosion_targets(change, outgoing)
+        if world._erosion_indices is None:
+            world._erosion_indices = np.empty(change.size, dtype=np.intp)
+        sand, rock = world.erosion_targets(change, outgoing, world._erosion_indices)
         if erode is not None and change.dtype == np.float64:
             if sand.size:
                 erode(world.flat_tiles, change, sand.tolist(), "sand", world_properties.soil_types, _publish_soil)

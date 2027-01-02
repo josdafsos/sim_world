@@ -7,7 +7,9 @@ import numpy as np
 
 from benchmarks.maps import encode, read_map, tiles
 from benchmarks.simulation import scenario
+from simulation.world import World
 from tests.support import SimulationTest, empty_world
+from world_properties import world_generation_properties
 import vegetation
 from vegetation import Cactus, Grass, Vegetation
 
@@ -27,6 +29,80 @@ def reference_spread(world, sources=None):
 
 
 class SeedSpreadTests(SimulationTest):
+    @unittest.skipIf(vegetation._scatter_cached is None, "optional cached spread unavailable")
+    def test_native_installation_matches_new_grass_and_repeated_landings(self):
+        def make_world():
+            with patch.dict(world_generation_properties, {"generation probabilities": []}):
+                world = World((2, 3), seed=39)
+            tile = world.flat_tiles[0]
+            Grass(tile, texture="custom-grass")
+            tile.vegetation_dict[Grass.TYPE].size = 1.0
+            tile.highest_content_type = "rock"
+            world.water_relative_height[1, 2] = 1e-5
+            return world
+
+        reference, actual = make_world(), make_world()
+        with (patch.object(Grass, "PLANTING_PROBABILITY_COEFF", 250.0),
+              patch.object(vegetation, "_install_at", wraps=vegetation._install_at) as install):
+            reference_spread(reference)
+            vegetation.spread_seeds(actual, np.array([0], dtype=np.intp))
+        self.assertEqual(install.call_count, 4)
+        self.assertEqual(encode(tiles(actual)), encode(tiles(reference)))
+        self.assertEqual(actual.rng.getstate(), reference.rng.getstate())
+        np.testing.assert_array_equal(actual.observation_grid.cells, reference.observation_grid.cells)
+        np.testing.assert_array_equal(actual.vegetation_presence_map, reference.vegetation_presence_map)
+        for tile in actual.flat_tiles[:-1]:
+            plant = tile.vegetation_dict[Grass.TYPE]
+            self.assertIs(actual.plants.handles[tile.flat_index], plant)
+            self.assertEqual(plant.texture, "custom-grass")
+
+    def test_seed_destinations_follow_tile_order_even_on_tiny_maps(self):
+        for shape in ((1, 1), (2, 1), (4, 7)):
+            world = empty_world(shape)
+            table = vegetation._seed_destinations(shape)
+            self.assertFalse(table.flags.writeable)
+            self.assertIs(table, vegetation._seed_destinations(shape))
+            for tile, row in zip(world.flat_tiles, table):
+                self.assertEqual(row.tolist(), [t.flat_index for t in tile.surround_tiles_dict["012"]])
+
+    @unittest.skipIf(vegetation._scatter_cached is None, "optional cached spread unavailable")
+    def test_cached_landings_match_full_tiles_floods_and_evolution(self):
+        def make_world():
+            with patch.dict(world_generation_properties, {"generation probabilities": []}):
+                world = World((3, 5), seed=12)
+            for i, tile in enumerate(world.flat_tiles):
+                tile.highest_content_type = "sand" if i % 3 == 0 else "rock"
+                Grass(tile)
+                plant = tile.vegetation_dict[Grass.TYPE]
+                plant.size, plant.count = 1.0, 1 if i % 2 else Grass.MAX_CNT
+            world.water_relative_height[:, 1] = 1e-5
+            return world
+
+        reference, actual = make_world(), make_world()
+        slots = np.arange(len(actual.flat_tiles), dtype=np.intp)
+        with (patch.object(Grass, "PLANTING_PROBABILITY_COEFF", 250.0),
+              patch.object(Grass, "EVOLUTION_CHANCE", 1.0),
+              patch.object(vegetation, "_scatter_cached", wraps=vegetation._scatter_cached) as native):
+            reference_spread(reference)
+            vegetation.spread_seeds(actual, slots)
+            native.assert_called_once()
+        self.assertEqual(encode(tiles(actual)), encode(tiles(reference)))
+        self.assertEqual(actual.rng.getstate(), reference.rng.getstate())
+
+    @unittest.skipIf(vegetation._scatter_cached is None, "optional cached spread unavailable")
+    def test_cached_landings_defer_to_overridden_randint(self):
+        with patch.dict(world_generation_properties, {"generation probabilities": []}):
+            world = World((1, 1), seed=3)
+        tile = world.flat_tiles[0]
+        Grass(tile)
+        tile.vegetation_dict[Grass.TYPE].size = 1
+        tile.highest_content_type = "rock"
+        with (patch.object(Grass, "PLANTING_PROBABILITY_COEFF", 250.0),
+              patch.object(world.rng, "randint", return_value=1) as draw,
+              patch.object(vegetation, "_scatter_cached", side_effect=AssertionError)):
+            vegetation.spread_seeds(world, np.array([0], dtype=np.intp))
+        self.assertEqual(draw.call_count, 25)
+
     @unittest.skipIf(vegetation._scatter_indices is None, "optional indexed spread unavailable")
     def test_numeric_survivors_are_frozen_but_counts_are_live(self):
         world = empty_world()

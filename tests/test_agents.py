@@ -10,6 +10,7 @@ import numpy as np
 from agents.agents import NeatCow, NeatWolf, RandomCow, RandomWolf
 from creature_actions import EatAround
 from creatures import Cow, Wolf
+from simulation.random_stream import WorldRandom
 from graphics import graphics
 from train_agents import eval_genome, evaluate_worlds, generation_seeds
 
@@ -23,6 +24,25 @@ def neat_config():
 
 
 class AgentTests(SimulationTest):
+    def test_seeded_random_actions_interleave_with_events_and_honor_overrides(self):
+        rng = WorldRandom(45)
+        reference = WorldRandom(45)
+        agent = RandomCow(rng)
+        for _ in range(50):
+            self.assertEqual(agent.predict(None), reference.randint(0, agent.action_space - 1))
+            self.assertEqual(rng.random(), reference.random())
+        with patch.object(rng, "randint", side_effect=[0, 1]) as draw:
+            world = empty_world()
+            cow = Cow(agent)
+            world.add_creature(cow, (1, 1))
+            cow.births_since_action = cow.species_cnt_change = 1
+            world.step()
+            self.assertEqual(draw.call_count, 2)
+            self.assertEqual(cow.movement_points, cow.MAX_MOVEMENT_POINTS - 1)
+            self.assertEqual((cow.births_since_action, cow.species_cnt_change), (0, 0))
+            self.assertIsNone(cow.observation)
+        self.assertEqual(rng.getstate(), reference.getstate())
+
     def test_creature_observations_and_actions_match_declared_spaces(self):
         world = empty_world()
         for i, species in enumerate((Cow, Wolf)):
@@ -46,6 +66,7 @@ class AgentTests(SimulationTest):
                 world.add_creature(stack, (3, 3))
                 world.step()
             draw.assert_called_once_with(0, policy.action_space - 1)
+            self.assertIsNone(world._movement_snapshot)
             self.assertIsNone(stack.observation)
             self.assertEqual(stack.get_current_obs().shape, (42,))
 
@@ -131,8 +152,8 @@ class NeatTests(SimulationTest):
             wolf.new_day()
         with patch.object(agent, "predict", side_effect=[center, center, neighbor, 9]):
             wolf.make_actions()
-        self.assertEqual(rewards, [0.6, 0.0, 0.1, 0.0])
-        self.assertAlmostEqual(agent.sum_reward, 0.7)
+        self.assertEqual(rewards, [0.05 + 0.1, 0.0, 0.1, 0.0])
+        self.assertAlmostEqual(agent.sum_reward, 0.25)
 
     def test_wolf_birth_and_death_keep_separate_weights_in_one_transition(self):
         world = empty_world()
@@ -146,7 +167,7 @@ class NeatTests(SimulationTest):
         self.assertEqual(wolf.species_cnt_change, 0)
         with patch.object(agent, "predict", return_value=9):
             wolf.make_actions()
-        self.assertEqual(agent.sum_reward, -0.5)
+        self.assertAlmostEqual(agent.sum_reward, -0.95)
 
     def test_real_neat_network_accepts_a_cow_observation(self):
         config = neat_config()

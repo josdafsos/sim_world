@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from functools import lru_cache
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -39,6 +40,21 @@ def _neighborhoods(rows, cols):
     return tuple(plan)
 
 
+# Each process keeps only starting data, never tiles, policies or live RNGs.
+_initial_grids = OrderedDict()
+_GRID_LIMIT = 8
+
+
+def _initial_key(world, seed):
+    rules = world_properties.world_generation_properties["generation probabilities"]
+    soil = world_properties.soil_types
+    return (seed, tuple(world.map_size), world.map_generation_method, type(world.rng),
+            tuple(map(tuple, rules)), tuple((k, v["nutritional value"], v["water absorption"])
+                                           for k, v in soil.items()),
+            Water.MIN_SOURCE_OUTPUT, Water.MAX_SOURCE_OUTPUT,
+            vegetation.Grass.MAX_CNT, vegetation.Grass.MIN_NEW_PLANT_SIZE)
+
+
 def build_grid(world):
     rows, cols = world.map_size
     # Training workers build the same shape repeatedly. Bound the retained
@@ -48,9 +64,25 @@ def build_grid(world):
         flat = []
         method = world.map_generation_method
         consistent = method == "consistent_random"
-        for pos, previous, _, _ in plan:
-            neighbors = [flat[i] for i in previous] if consistent else ()
-            flat.append(Tile(world, neighbors, pos, method))
+        initial_seed = world._initial_grid_seed
+        key = _initial_key(world, initial_seed) if initial_seed is not None else None
+        cached = _initial_grids.pop(key, None) if key is not None else None
+        if cached is None:
+            for pos, previous, _, _ in plan:
+                neighbors = [flat[i] for i in previous] if consistent else ()
+                flat.append(Tile(world, neighbors, pos, method))
+            if key is not None:
+                cached = (tuple(tile._initial_state() for tile in flat),
+                          world.rng.getstate(), world.numpy_rng.get_state())
+        else:
+            cells, rng_state, numpy_state = cached
+            flat = [Tile(world, (), spec[0], method, initial=cell) for spec, cell in zip(plan, cells)]
+            world.rng.setstate(rng_state)
+            world.numpy_rng.set_state(numpy_state)
+        if key is not None:
+            _initial_grids[key] = cached
+            if len(_initial_grids) > _GRID_LIMIT:
+                _initial_grids.popitem(last=False)
         for tile, (_, _, inner, outer) in zip(flat, plan):
             tile._set_surrounding_tiles(inner(flat), outer(flat))
         return tuple(tuple(flat[i:i + cols]) for i in range(0, len(flat), cols))
@@ -92,7 +124,7 @@ class Tile:
                  world: World,
                  neighbors,
                  in_map_position: tuple[int, int],
-                 generation_method: str):
+                 generation_method: str, *, initial=None):
         """
         Generates random tile
         :param world: owning world
@@ -112,6 +144,12 @@ class Tile:
         self.vegetation_dict = {}
         self.vegetation_groups = ()
         self._occupant = None
+        self.all_items_dict = {}
+        self.passive_items_dict = {}
+        self.texture = None
+        if initial is not None:
+            self._restore_initial(initial)
+            return
 
         height = world.rng.random()
         parts = {kind: world.rng.random() for kind in world_properties.soil_types}
@@ -144,13 +182,34 @@ class Tile:
             elif kind == "grass":
                 vegetation.Grass(self)
 
-        self.all_items_dict = {}
-        self.passive_items_dict = {}
         self.water.update_absorbtion_coeff()
-
-        # visual properties
-        self.texture: tuple[float, float, float] | str | None = None  # if None, auto texture will be assigned
         self._set_tile_texture_by_soil()
+
+    def _initial_state(self):
+        grass = self.vegetation_dict.get(vegetation.Grass.TYPE)
+        return (self.height_level, self.content_dict.copy(), self.highest_content_type,
+                self.nutrition, self.water.absorption_coeff, tuple(map(tuple, self.modifiers)),
+                None if grass is None else (grass.texture, grass.size, grass.count))
+
+    def _restore_initial(self, initial):
+        """Create fresh mutable objects without replaying terrain generation."""
+        height, content, dominant, nutrition, absorption, modifiers, grass = initial
+        self.height_level = height
+        self.content_dict = content.copy()
+        self.highest_content_type = dominant
+        self.texture = world_properties.soil_types[dominant]["color"]
+        self.nutrition = nutrition
+        self.water = Water(self)
+        self.water.absorption_coeff = absorption
+        self.world.update_absorbtion_coeff(self.in_map_position, absorption)
+        for kind, intensity in modifiers:
+            self.water.add_water_source(intensity)
+            self.modifiers.append([kind, intensity])
+        if grass is not None:
+            texture, size, count = grass
+            self._plants.install_grass(self, texture)
+            self._plants.size[self.flat_index] = size
+            self._plants.count[self.flat_index] = count
 
     @property
     def height_level(self):

@@ -82,6 +82,35 @@ class PopulationTests(SimulationTest):
         self.assertNotIn(Grass.TYPE, tile.vegetation_dict)
         self.assertEqual(self.world.vegetation_presence_map[tile.in_map_position], 0)
 
+    def test_move_shortcut_respects_downhill_boundary_and_custom_rules(self):
+        direction = Move.TILE_POS_ACTION_MAPPING.index((0, 1))
+        move = Move(self.cow)
+        self.world.height_mat[3, 3] = 1.0
+        self.world.height_mat[3, 4] = 0.0
+        self.cow.movement_points = 0.749
+        food = self.cow.current_food
+        with patch.object(self.world, "walk_swim_cost", wraps=self.world.walk_swim_cost) as cost:
+            self.assertTrue(move.make_action(direction, False))
+            cost.assert_not_called()
+            self.assertEqual(self.cow.current_food, food - 0.01)
+            self.cow.movement_points = 0.75
+            self.assertFalse(move.make_action(direction, False))
+            cost.assert_called_once()
+        self.assertEqual(self.cow.tile.in_map_position, (3, 4))
+        self.cow.get_movement_difficulty = Mock(return_value=0.5)
+        self.cow.movement_points = 0.25
+        self.assertFalse(move.make_action(direction, False))
+        self.assertEqual(self.cow.tile.in_map_position, (3, 5))
+
+    def test_hungry_split_rechecks_population_after_starvation(self):
+        self.cow.species_cnt = 2
+        self.cow.current_food = self.cow.current_hp = 0.0
+        points = self.cow.movement_points
+        with patch.object(self.world.rng, "random", return_value=0.0):
+            self.split()
+        self.assertEqual((len(self.world.creatures), self.cow.species_cnt), (1, 1))
+        self.assertEqual(self.cow.movement_points, points - 0.1)
+
     def test_split_conserves_an_odd_population(self):
         self.cow.species_cnt = 5
         self.split()

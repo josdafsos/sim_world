@@ -13,7 +13,7 @@ import neat
 import train_agents
 import utils
 from agents.rewards import RewardLog, read_rewards
-from plot_rewards import plot_rewards
+from plot_rewards import plot_rewards, rolling_mean
 from tests.test_agents import neat_config
 
 
@@ -60,7 +60,8 @@ class RewardTests(TestCase):
                 plot_rewards([self.root], output)
             log.extend([1, 3, 5, 7])
             with patch("plotly.graph_objects.Figure.write_image") as export:
-                plot_rewards([self.root], output)
+                figure = plot_rewards([self.root], output, rolling_window=2)
+            self.assertEqual(tuple(figure.data[1].y), (2, 4))
             self.assertEqual(export.call_args.args[0], output)
             self.assertTrue(output.parent.is_dir())
 
@@ -73,7 +74,33 @@ class RewardTests(TestCase):
         show.assert_not_called()
         self.assertEqual(tuple(figure.data[0].x), (2, 4))
         self.assertEqual(tuple(figure.data[0].y), (2, 6))
-        self.assertIn("Plotly.newPlot", output.read_text(encoding="utf-8"))
+        self.assertEqual(tuple(figure.data[1].x), (2, 4))
+        self.assertEqual(tuple(figure.data[1].y), (2, 4))
+        self.assertEqual(figure.data[1].meta, 2)
+        html = output.read_text(encoding="utf-8")
+        self.assertIn("Plotly.newPlot", html)
+        self.assertIn('id="reward-window" type="range"', html)
+        self.assertIn("Plotly.restyle(plot", html)
+
+    def test_trailing_mean_uses_available_rows_and_drops_old_values(self):
+        values = [1, -3, 5, 4, 0]
+        self.assertEqual(rolling_mean(values, 3), [1, -1, 1, 2, 3])
+        self.assertEqual(rolling_mean(values, 1), values)
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            rolling_mean(values, 0)
+
+    def test_browser_slider_shares_width_across_different_length_runs(self):
+        RewardLog(self.root / "a_rewards.csv", 1).extend([1, 3, 5, 7])
+        RewardLog(self.root / "b_rewards.csv", 2).extend([8, 8, 4, 4])
+        with patch("plotly.graph_objects.Figure.show") as show:
+            figure = plot_rewards([self.root], rolling_window=3)
+        self.assertIn("reward-window", show.call_args.kwargs["post_script"])
+        first, trend, second, shorter = figure.data
+        self.assertEqual(tuple(first.y), (1, 3, 5, 7))
+        self.assertEqual(tuple(trend.y), (1, 2, 3, 5))
+        self.assertEqual(tuple(second.y), (8, 4))
+        self.assertEqual(tuple(shorter.y), (8, 6))
+        self.assertEqual((trend.meta, shorter.meta), (3, 3))
 
     def test_legacy_checkpoint_starts_new_log_under_agent_folder(self):
         config = neat_config()

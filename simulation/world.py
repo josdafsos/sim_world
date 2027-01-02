@@ -12,6 +12,7 @@ import numpy as np
 import vegetation
 from simulation.grid import Tile, build_grid
 from simulation.hydrology import step_water
+from simulation.movement import MIN_WALK_SWIM_COST, walk_swim_cost
 from simulation.random_stream import WorldRandom
 from tile_items import TileItem
 
@@ -32,7 +33,7 @@ class World:
     def __init__(self, size: tuple[int, int], *, generation_method="random", verbose=0,
                  reset_on_dead_world=True, steps_to_reset_world=-1,
                  creatures_to_respawn: tuple[tuple[type[Creature], Agent, int], ...] | None = None,
-                 seed: int | None = None, jit: bool = DEFAULT_JIT):
+                 seed: int | None = None, jit: bool = DEFAULT_JIT, cache_initial_grid=False):
         if len(size) != 2 or min(size) < 1:
             raise ValueError("Both map dimensions must be positive")
         self.map_size = size
@@ -45,27 +46,36 @@ class World:
         self.creatures_to_respawn = creatures_to_respawn
         self.stack_groups = ()
         self.movement_frame = None
+        self._single_cost = walk_swim_cost
+        self._fill_penalties = None
         self.water_flow = None
         self.erosion_targets = None
         self._observation_grid_type = None
         self._terrain_unchanged = None
         self.growth_kernel = None
+        self.active_indices = None
         self.seed_indices = None
         if jit:
             try:
-                from simulation.jit_movement import ObservationGrid, movement_frame, terrain_unchanged
+                from simulation.jit_movement import (
+                    ObservationGrid, fill_penalties, movement_frame, single_cost, terrain_unchanged,
+                )
                 from simulation.jit_water import erosion_targets, water_flow
-                from simulation.jit_growth import grow, survivors
+                from simulation.jit_growth import active_indices, grow, survivors
             except ModuleNotFoundError as exc:
                 raise ImportError("Install requirements-jit.txt for simulation JIT or pass jit=False") from exc
             self.movement_frame = movement_frame
+            self._single_cost = single_cost
+            self._fill_penalties = fill_penalties
             self.water_flow = water_flow
             self.erosion_targets = erosion_targets
             self._observation_grid_type = ObservationGrid
             self._terrain_unchanged = terrain_unchanged
             self.growth_kernel = grow
+            self.active_indices = active_indices
             self.seed_indices = survivors
 
+        self._initial_grid_seed = seed if cache_initial_grid else None
         self.reset()
 
     def reset(self):
@@ -74,8 +84,15 @@ class World:
         self.total_steps = self.current_time_hours = 0
         self.movement_cache = None
         self._day_costs = {}
+        self._movement_rows = None
         self._movement_snapshot = None
+        self._penalties = None
+        self._penalty_view = None
+        self._height_view = None
+        self._penalty_threshold = None
         self._seed_sources = None
+        self._flow_buffers = None
+        self._erosion_indices = None
         self.creatures = []
         self.items_prepare_step_list = []
         self.items_step_list = []
@@ -87,7 +104,9 @@ class World:
         self.vegetation_presence_map = np.zeros(self.map_size)
         self.plants = vegetation.PlantGrid(self.map_size)
         self.observation_grid = self._observation_grid_type(self.map_size) if self._observation_grid_type else None
+        # Later resets continue both live streams, even for the same world seed.
         self.terrain_map = build_grid(self)
+        self._initial_grid_seed = None
         self.flat_tiles = tuple(tile for row in self.terrain_map for tile in row)
         self.restore_stacks()
 
@@ -118,10 +137,8 @@ class World:
     def _step_turn(self):
         # Terrain arrays are writable by clients between turns. Check once per
         # turn, outside the per-creature loop, including direct NumPy edits.
-        if not self._movement_cache_valid():
+        if self._day_costs and not self._movement_cache_valid():
             self._day_costs.clear()
-            self._movement_snapshot = (self.height_mat.copy(), self.moisture_level_mat.copy(),
-                                       self.water_relative_height.copy())
         self.movement_cache = self._day_costs
         try:
             # New stacks wait for the next turn. Killed stacks skip their action.
@@ -130,6 +147,32 @@ class World:
         finally:
             self.movement_cache = None
         self.current_time_hours += self.HOURS_PER_STEP
+
+    def cache_movement(self, key, frame):
+        # Random-only worlds never request a row and need no terrain copies.
+        if not self._day_costs:
+            self._penalty_threshold = None
+            self._movement_snapshot = (self.height_mat.copy(), self.moisture_level_mat.copy(),
+                                       self.water_relative_height.copy())
+        self._day_costs[key] = frame
+
+    def walk_swim_cost(self, source, target, threshold):
+        # A mixed roster already validates the terrain snapshot between turns.
+        # Build the byte grid only on the first uncached move. For sparse
+        # large maps and random-only worlds, keep the single-cell path.
+        if not self.movement_cache or self._fill_penalties is None or len(self.flat_tiles) > 4096:
+            return self._single_cost(self.height_mat, self.water_relative_height, self.moisture_level_mat,
+                                     source, target, threshold)
+        if self._penalty_threshold != threshold:
+            if self._penalties is None:
+                self._penalties = np.empty(self.map_size, dtype=np.uint8)
+                self._penalty_view = memoryview(self._penalties)
+            self._fill_penalties(self.water_relative_height, self.moisture_level_mat, threshold, self._penalties)
+            self._height_view = memoryview(self.height_mat)
+            self._penalty_threshold = threshold
+        penalties = self._penalty_view
+        height = self._height_view
+        return (MIN_WALK_SWIM_COST if height[source] > height[target] else 3.0) + penalties[source] + penalties[target]
 
     def _movement_cache_valid(self):
         snapshot = self._movement_snapshot
@@ -143,7 +186,7 @@ class World:
 
     def _step_day(self):
         self.current_time_hours = 0
-        self._seed_sources = self.prepare_step_vegetation_mat(numeric=True)
+        self._seed_sources = self.prepare_step_vegetation_mat(numeric=True, reuse=True)
         for item in self.items_prepare_step_list.copy():
             item.prepare_step()
         for item in self.items_step_list.copy():
@@ -160,8 +203,8 @@ class World:
         for _ in range(steps_cnt):
             self.step()
 
-    def prepare_step_vegetation_mat(self, *, numeric=False):
-        return vegetation.prepare_growth(self, numeric=numeric)
+    def prepare_step_vegetation_mat(self, *, numeric=False, reuse=False):
+        return vegetation.prepare_growth(self, numeric=numeric, reuse=reuse)
 
     def step_water_mat(self):
         self._day_costs.clear()
@@ -178,7 +221,7 @@ class World:
         return self.terrain_map[row][col]
 
     def get_creature_on_tile(self, tile: Tile):
-        return tile.occupant if tile.world is self else None
+        return tile._occupant if tile.world is self else None
 
     def add_creature(self, creature: Creature, position=None):
         """Register a living stack. Explicit placements must refer to a free tile."""
@@ -204,18 +247,24 @@ class World:
 
     def move_creature(self, creature: Creature, destination: Tile):
         """Change both sides of the occupancy index without rebuilding observations."""
+        occupant = self.try_move_creature(creature, destination)
+        if occupant is not None and occupant is not creature:
+            raise ValueError("Destination already occupied")
+
+    def try_move_creature(self, creature: Creature, destination: Tile):
+        """Move to a vacant tile, or return the blocking stack for interaction."""
         origin = creature.tile
         if (creature.world is not self or origin.occupant is not creature or
                 destination.world is not self or
-                self.get_tile_by_index(destination.in_map_position) is not destination):
+                self.flat_tiles[destination.flat_index] is not destination):
             raise ValueError("Stack and destination must belong to this world")
-        if origin is destination:
-            return
-        if destination.occupant is not None:
-            raise ValueError("Destination already occupied")
+        occupant = self.get_creature_on_tile(destination)
+        if occupant is not None:
+            return occupant
         origin.occupant = None
         destination.occupant = creature
         creature.tile = destination
+        return None
 
     def remove_creature(self, creature: Creature) -> bool:
         if creature.world is not self or creature.tile.occupant is not creature:

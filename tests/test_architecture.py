@@ -12,18 +12,53 @@ import pygame
 
 from agents.agents import RandomCow
 from benchmarks.maps import read_map
-from benchmarks.simulation import scenario
+from benchmarks.simulation import scenario, state_digest
 from benchmarks.work import count_work
 from creatures import Cow, Wolf
 from simulation.rollout import Rollout
+from simulation import grid
 from simulation.snapshot import capture
 from simulation.world import World
 from tests.support import SimulationTest, empty_world
 from vegetation import Grass
 from viewers.pygame_view import PygameView, day_phase
+from world_properties import world_generation_properties
 
 
 class SimulationBoundaryTests(SimulationTest):
+    def test_seeded_rollouts_reuse_only_the_initial_map_and_restore_both_streams(self):
+        job = Rollout(0, steps=0, size=(5, 7), population=0)
+        settings = {"generation probabilities": [("water source", 1.0), ("grass", 1.0)]}
+        with patch.dict(grid._initial_grids, clear=True), patch.dict(world_generation_properties, settings):
+            reference = World(job.size, seed=job.seed, generation_method=job.generation_method)
+            first = job.create_world()
+            first.flat_tiles[0].content_dict.clear()
+            first.flat_tiles[0].modifiers[0][1] = -1
+            first.flat_tiles[0].consume_vegetation(("grass",))
+            first.height_mat.fill(-1)
+            with patch.object(grid.Tile, "_update_nutrition", side_effect=AssertionError):
+                second = job.create_world()
+            self.assertIsNot(first.plants, second.plants)
+            self.assertIsNot(first.flat_tiles[1].vegetation_dict["grass"], second.flat_tiles[1].vegetation_dict["grass"])
+            self.assertEqual(second.flat_tiles[0].modifiers, reference.flat_tiles[0].modifiers)
+            for _ in range(2):
+                self.assertEqual(state_digest(second), state_digest(reference))
+                self.assertEqual(second.rng.getstate(), reference.rng.getstate())
+                np.testing.assert_equal(second.numpy_rng.get_state(), reference.numpy_rng.get_state())
+                second.reset()
+                reference.reset()
+            world_generation_properties["generation probabilities"] = []
+            self.assertFalse(job.create_world().vegetation_presence_map.any())
+
+    def test_starting_grid_cache_is_bounded_and_skips_unseeded_worlds(self):
+        with patch.dict(grid._initial_grids, clear=True):
+            Rollout(None, steps=0, population=0).create_world()
+            self.assertFalse(grid._initial_grids)
+            for seed in range(grid._GRID_LIMIT + 1):
+                Rollout(seed, size=(2, 2), population=0).create_world()
+            self.assertEqual(len(grid._initial_grids), grid._GRID_LIMIT)
+            self.assertNotIn(0, [key[0] for key in grid._initial_grids])
+
     def assert_index(self, world):
         occupied = {t.occupant for t in world.flat_tiles if t.occupant is not None}
         self.assertEqual(occupied, set(world.creatures))

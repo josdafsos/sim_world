@@ -5,6 +5,8 @@ from operator import attrgetter
 
 import numpy as np
 
+from simulation.random_stream import has_native_stream
+
 
 def _scatter_python(draw, probability, tiles, land):
     """Draw lazily because landing a seed may advance the same random stream."""
@@ -33,6 +35,11 @@ try:
 except ImportError:
     _scatter_indices = None
 
+try:
+    from simulation._seed_trials import scatter_install as _scatter_cached
+except ImportError:
+    _scatter_cached = None
+
 
 EMPTY, GRASS, CACTUS, CUSTOM = range(4)
 GROWTH_BATCH = 4096
@@ -53,6 +60,8 @@ class PlantGrid:
         self.handles = [None] * length
         self.growth_draws = None
         self.growth_deaths = None
+        self.growth_blocks = None
+        self.growth_active = None
         self.custom_tiles = 0
 
     def refresh(self, tile):
@@ -366,6 +375,7 @@ class Grass(Vegetation):
     TYPE = "grass"
     GROUP = "grass"
     EVOLUTION_MOISTURE = 1e-3
+    EVOLUTION_CHANCE = 0.05
 
     def __init__(self, self_tile, texture=(0, 120, 0), **kwargs):
         super().__init__(self_tile,
@@ -382,10 +392,25 @@ class Grass(Vegetation):
             self._evolve_dry()
 
     def _evolve_dry(self):
-        if self.tile.highest_content_type == 'sand':
-            if self.rng.random() < 0.05:  # some percent chance to evolve into cactus
-                self._delete_plant()
-                Cactus(self.tile)
+        if self.tile.highest_content_type == 'sand' and self.rng.random() < self.EVOLUTION_CHANCE:
+            self._become_cactus()
+
+    def _become_cactus(self):
+        self._delete_plant()
+        Cactus(self.tile)
+
+
+@lru_cache(maxsize=4)
+def _seed_destinations(shape):
+    """Share only topology across workers' successive worlds of the same shape."""
+    from simulation.grid import INNER, OUTER
+
+    cells = np.arange(shape[0] * shape[1], dtype=np.int32).reshape(shape)
+    positions = np.empty((cells.size, 25), dtype=np.int32)
+    for j, (dy, dx) in enumerate(((0, 0),) + INNER + OUTER):
+        positions[:, j] = np.roll(cells, (-dy, -dx), axis=(0, 1)).ravel()
+    positions.flags.writeable = False
+    return positions
 
 
 @lru_cache(maxsize=4)
@@ -404,16 +429,23 @@ class _GridSources(list):
     """Row-major survivors from a grid containing only standard plants."""
 
 
-def prepare_growth(world, *, numeric=False):
+def prepare_growth(world, *, numeric=False, reuse=False):
     """Gather wrapped windows and retain surviving seed sources in row-major order."""
-    active = np.flatnonzero(world.vegetation_presence_map)
+    grid = world.plants
+    # The daily loop consumes its seed sources before the next growth scan.
+    # Separate calls may retain the returned sources indefinitely.
+    if reuse and world.active_indices is not None:
+        if grid.growth_active is None:
+            grid.growth_active = np.empty(world.vegetation_presence_map.size, dtype=np.intp)
+        active = world.active_indices(world.vegetation_presence_map, grid.growth_active)
+    else:
+        active = np.flatnonzero(world.vegetation_presence_map)
     sources = []
     if not active.size:
         return sources
     radius = Vegetation.MOISTURE_SEARCH_RADIUS
     width = 2 * radius + 1
     moisture = world.moisture_level_mat
-    grid = world.plants
     batch_types = tuple(cls for cls in (Grass, Cactus) if cls.MOISTURE_SEARCH_RADIUS == radius)
     use_kernel = world.growth_kernel is not None and not grid.custom_tiles and len(batch_types) == 2
     indexed = (numeric and use_kernel and _scatter_indices is not None
@@ -485,12 +517,20 @@ def prepare_growth(world, *, numeric=False):
 _standard_step = Vegetation.step_vegetation
 _grass_evolve = Grass._evolve
 _grass_evolve_dry = Grass._evolve_dry
+_grass_land = Grass._land_seed
+_grass_plant = Grass.plant
 _cactus_evolve = Cactus._evolve
 _slot = attrgetter("tile.flat_index")
 
 
 def _land_at(plant, offset):
     plant._land_seed(plant.tile.surround_tiles_dict["012"][offset])
+
+
+def _install_at(plant, offset):
+    """The native loop has checked depth and occupancy and will draw size and count."""
+    tile = plant.tile.surround_tiles_dict["012"][offset]
+    tile._plants.install_grass(tile, plant.texture)
 
 
 def _seed_parameters(plant):
@@ -520,7 +560,21 @@ def spread_seeds(world, sources=None):
                      (Grass.PLANTING_PROBABILITY_COEFF, Grass.MAX_CNT),
                      (Cactus.PLANTING_PROBABILITY_COEFF, Cactus.MAX_CNT), Grass.EVOLUTION_MOISTURE)
             if indexed:
-                _scatter_indices(sources, first.rng.random, grid.handles, GRASS, _land_at, Grass._evolve_dry,
+                draw = first.rng.random
+                depth = world.water_relative_height
+                # Bound the topology cache to 6.25 MiB per shape. Callbacks
+                # retain full control for custom planting rules and RNGs.
+                if (_scatter_cached is not None and len(grid.handles) <= 65536
+                        and Grass._land_seed is _grass_land and Grass.plant is _grass_plant
+                        and type(Grass.MAX_CNT) is int and 0 < Grass.MAX_CNT <= 0x7fffffff
+                        and depth.dtype == np.float64 and depth.flags.c_contiguous
+                        and has_native_stream(world.rng, draw)):
+                    _scatter_cached(sources, draw, grid.handles, GRASS, _land_at, Grass._become_cactus,
+                                    rules, grid.size, grid.count, grid.moisture, grid.kind, grid.sand,
+                                    (_seed_destinations(tuple(world.map_size)), depth, Grass.EVOLUTION_CHANCE),
+                                    (_install_at, EMPTY, Grass.MIN_NEW_PLANT_SIZE))
+                    return
+                _scatter_indices(sources, draw, grid.handles, GRASS, _land_at, Grass._evolve_dry,
                                  rules, grid.size, grid.count, grid.moisture, grid.kind, grid.sand)
                 return
             _scatter_grid(sources, sources[0].rng.random, _slot, Grass, _land_at, Grass._evolve_dry,

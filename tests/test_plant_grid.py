@@ -18,6 +18,26 @@ from world_properties import world_generation_properties
 
 
 class PlantGridTests(SimulationTest):
+    def test_daily_growth_reuses_only_the_live_prefix_of_its_indices(self):
+        world = empty_world((3, 5))
+        for i in (0, 7, 14):
+            tile = world.flat_tiles[i]
+            Grass(tile)
+            tile.vegetation_dict[Grass.TYPE].size = 0.8
+        retained = world.prepare_step_vegetation_mat(numeric=True)
+        world.prepare_step_vegetation_mat(numeric=True, reuse=True)
+        buffer = world.plants.growth_active
+        np.testing.assert_array_equal(buffer[:3], [0, 7, 14])
+        buffer.fill(-1)
+        world.flat_tiles[7].consume_vegetation((Grass.GROUP,))
+        world.prepare_step_vegetation_mat(numeric=True, reuse=True)
+        self.assertIs(world.plants.growth_active, buffer)
+        np.testing.assert_array_equal(buffer[:3], [0, 14, -1])
+        if isinstance(retained, np.ndarray):
+            np.testing.assert_array_equal(retained, [0, 7, 14])
+        world.reset()
+        self.assertIsNone(world.plants.growth_active)
+
     @unittest.skipIf(bind_random is None, "optional shared native stream unavailable")
     def test_seeded_growth_uses_one_pass_and_respects_integer_draw_overrides(self):
         from simulation import jit_growth

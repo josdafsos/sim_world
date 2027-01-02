@@ -23,7 +23,10 @@ class Rollout:
 
     def create_world(self, policy=None, *, species=Cow, groups=None, factory=World) -> World:
         """Build the same starting world for a worker or an interactive viewer."""
-        world = factory(self.size, seed=self.seed, jit=self.jit,
+        # Genomes in one generation share seeds. Other factories retain their
+        # own initialization and custom generation rules.
+        options = {"cache_initial_grid": True} if factory is World else {}
+        world = factory(self.size, seed=self.seed, jit=self.jit, **options,
                         reset_on_dead_world=self.reset_on_dead_world,
                         generation_method=self.generation_method, steps_to_reset_world=10_000)
         if groups is not None:

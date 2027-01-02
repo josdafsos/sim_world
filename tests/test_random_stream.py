@@ -7,10 +7,25 @@ from unittest.mock import patch
 
 import numpy as np
 
-from simulation.random_stream import WorldRandom, bind_random
+from simulation.random_stream import WorldRandom, bind_action, bind_random
 
 
 class WorldRandomTests(unittest.TestCase):
+    @unittest.skipIf(bind_action is None, "optional action sampler unavailable")
+    def test_bound_action_sampler_shares_state_and_owns_its_generator(self):
+        rng, expected = WorldRandom(18), random.Random(18)
+        draw = rng.draw_action
+        for size in (1, 2, 8, 18, 26, 2**31 - 1):
+            self.assertEqual(draw(size), expected.randrange(size))
+            self.assertEqual(rng.random(), expected.random())
+        self.assertEqual(rng.getstate(), expected.getstate())
+        with self.assertRaises(ValueError):
+            draw(0)
+        with self.assertRaises(TypeError):
+            bind_action(random.random)
+        del rng
+        self.assertEqual(draw(18), expected.randrange(18))
+
     def test_action_draws_match_python_when_interleaved_with_world_draws(self):
         rng, reference = WorldRandom(73), random.Random(73)
         for size in (1, 2, 8, 18, 26, 256, 2**31 - 1, 2**31, 2**70):

@@ -22,6 +22,72 @@ from tests.test_agents import neat_config
 
 
 class NeatInferenceTests(SimulationTest):
+    def test_fused_decisions_match_separate_frames_and_honor_predict_override(self):
+        inputs = list(range(-1, -43, -1))
+        outputs = list(range(18))
+        nodes = [(i, neat.activations.identity_activation, neat.aggregations.sum_aggregation,
+                  float(i == 0), 1., []) for i in outputs]  # always eat
+        model = compile_network(neat.nn.FeedForwardNetwork(inputs, outputs, nodes))
+        policy = NeatCow(model, learning_enabled=False)
+        policy.reuse_observation_frames = True
+        world = empty_world((3, 5))
+        frames = []
+        live = CompiledNetwork.activate_live
+
+        def verify(network, animal, *args):
+            expected = animal.get_current_obs()
+            action = live(network, animal, *args)
+            np.testing.assert_array_equal(network.input_frame, expected)
+            self.assertEqual(action, policy.predict(expected))
+            frames.append(expected)
+            return action
+
+        with patch.object(CompiledNetwork, "activate_live", verify):
+            cow = Cow(policy)
+            world.add_creature(cow, (0, 0))
+            cow.movement_points = 3
+            cow.species_cnt_change = 1
+            world.step()
+            # The first post-action frame precedes the counter reset.
+            self.assertEqual([frame[5] for frame in frames], [1, 1, 0])
+            self.assertIsNone(cow.observation)
+            with patch.object(cow._controller, "predict", return_value=1) as predict:
+                world.step()
+            predict.assert_called_once()
+            self.assertEqual(len(frames), 3)
+            self.assertEqual(cow.movement_points, cow.MAX_MOVEMENT_POINTS)
+
+    def test_frozen_single_frames_write_to_private_feedforward_inputs(self):
+        config = neat_config()
+        config.pop_size = 3
+        config.genome_config.feed_forward = True
+        genome = next(iter(neat.Population(config).population.values()))
+        shared = build_network(genome, config)
+        policy = NeatCow(shared, learning_enabled=False)
+        policy.reuse_observation_frames = True
+        policy.requires_next_observation = False
+        world = empty_world()
+        parent = Cow(policy)
+        world.add_creature(parent, (0, 0))
+        parent._update_obs(refresh=True)
+        frame = parent.observation
+        model = parent._controller.model
+        self.assertTrue(np.shares_memory(frame, model.previous))
+        self.assertIs(model.plan, shared.plan)
+        expected = parent.get_current_obs()
+        with patch.object(model, "_step", side_effect=AssertionError):
+            self.assertEqual(parent._controller.predict(frame), policy.predict(expected))
+        Split(parent).make_action(0, False)
+        child = world.creatures[-1]
+        self.assertFalse(np.shares_memory(frame, child.observation))
+        np.testing.assert_array_equal(frame, expected)
+        # If learning resumes, retain both sides of the transition.
+        policy.learning_enabled = True
+        with (patch.object(parent._controller, "predict", return_value=1),
+              patch.object(policy, "learn") as learn):
+            parent.make_actions()
+        self.assertIsNot(learn.call_args.args[0], frame)
+
     def test_hidden_nodes_outputs_and_repeated_actions_match_reference(self):
         inputs = np.random.default_rng(42).normal(size=(50, 42))
         for recurrent in (False, True):

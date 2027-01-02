@@ -7,7 +7,8 @@ import numpy as np
 from benchmarks.maps import read_map
 from benchmarks.simulation import scenario
 from benchmarks.work import count_work
-from creature_actions import Move, Split
+from base_creatures import get_movement_difficulty_walk_swim
+from creature_actions import EatAround, Move, Split
 from creatures import Cow, Wolf
 from simulation.jit_movement import movement_frame
 from simulation.rollout import Rollout
@@ -65,6 +66,111 @@ class ObservationTests(SimulationTest):
         self.assertEqual(self.observe()[11], downhill + 1)
         self.world.water_relative_height[target.in_map_position] = 0.1
         self.assertEqual(self.observe()[11], downhill + 2)
+
+    def test_move_reuses_selected_cost_even_when_policy_mutates_its_frame(self):
+        self.agent.requires_next_observation = False
+        for jit in (False, True):
+            for direction, offset in enumerate(Move.TILE_POS_ACTION_MAPPING):
+                with self.subTest(jit=jit, offset=offset):
+                    world = World((3, 5), seed=12, jit=jit, reset_on_dead_world=False)
+                    animal = Cow(self.agent)
+                    world.add_creature(animal, (0, 0))
+                    target = world.get_tile_by_index((0, 0), offset)
+                    world.water_relative_height[target.in_map_position] = 0.1 * (direction % 2)
+                    expected = get_movement_difficulty_walk_swim(animal.tile, target)
+                    animal.movement_points = expected
+                    animal.current_food = 10
+
+                    def choose(frame):
+                        frame[:] = -1
+                        return 2 + direction  # cow eat and sleep precede movement
+
+                    self.agent.predict.side_effect = choose
+                    with count_work(world) as work:
+                        world.step()
+                    self.assertIs(animal.tile, target)
+                    self.assertEqual(animal.current_food, 10 - expected / 20)
+                    self.assertEqual(work["movement_costs"], 9)
+
+    def test_custom_rule_bypasses_a_populated_standard_row(self):
+        def custom(source, target):
+            return 7.0
+
+        def choose(frame):
+            self.cow.get_movement_difficulty = custom
+            return 2
+
+        self.cow.movement_points = 7
+        self.agent.predict.side_effect = choose
+        self.world.step()
+        self.assertEqual(self.cow.movement_points, 0)
+        self.assertEqual(self.cow.tile.in_map_position, (2, 2))
+
+    def test_mixed_turn_penalties_reuse_storage_and_follow_direct_terrain_edits(self):
+        world = self.world
+        tile = self.cow.tile
+        other = tile.surround_tiles_dict["1"][0]
+        pos = other.in_map_position
+        world.height_mat.fill(0.5)
+        costs = []
+
+        def choose(frame):
+            costs.append(get_movement_difficulty_walk_swim(tile, other))
+            return 1
+
+        self.agent.predict.side_effect = choose
+        with patch.object(world, "_fill_penalties", wraps=world._fill_penalties) as fill:
+            world.step()
+            buffer = world._penalties
+            world.step()
+            self.assertEqual(fill.call_count, 1)
+            world.moisture_level_mat[pos] = 0.25
+            world.step()
+            world.water_relative_height[pos] = 0.1
+            world.height_mat[pos] = 0.2
+            world.step()
+            self.assertEqual(fill.call_count, 3)
+            self.assertEqual(costs, [3, 3, 4, 3.5])
+            self.assertIs(buffer, world._penalties)
+            self.assertEqual(buffer.nbytes, len(world.flat_tiles))
+        world.reset()
+        self.assertIsNone(world._penalties)
+
+    def test_custom_action_offsets_use_the_requested_destination(self):
+        class Leap(Move):
+            TILE_POS_ACTION_MAPPING = ((0, 2),)
+
+        class Divide(Split):
+            TILE_POS_ACTION_MAPPING = ((0, 2),)
+
+        class Reach(EatAround):
+            TILE_POS_ACTION_MAPPING = ((0, 2),)
+
+        Leap(self.cow).make_action(0, False)
+        self.assertEqual(self.cow.tile.in_map_position, (3, 5))
+        target = self.world.terrain_map[3][0]
+        Grass(target)
+        Reach(self.cow).make_action(0, False)
+        self.assertTrue(self.cow.ate_food)
+        Divide(self.cow).make_action(0, False)
+        self.assertIs(target.occupant, self.world.creatures[-1])
+
+    def test_wrapped_eating_and_splitting_use_row_major_directions(self):
+        for action in (EatAround, Split):
+            for direction, offset in enumerate(action.TILE_POS_ACTION_MAPPING):
+                with self.subTest(action=action.TYPE, offset=offset):
+                    world = empty_world((3, 4))
+                    wolf = Wolf(None)
+                    world.add_creature(wolf, (0, 0))
+                    target = world.get_tile_by_index((0, 0), offset)
+                    if action is EatAround:
+                        target.add_dead_creature(1, Cow(None))
+                        action(wolf).make_action(direction, False)
+                        self.assertTrue(wolf.ate_food)
+                        self.assertFalse(target.has_meat())
+                    else:
+                        action(wolf).make_action(direction, False)
+                        self.assertIs(target.occupant, world.creatures[-1])
 
     def test_one_compiled_terrain_check_per_reused_turn_and_live_numpy_edits(self):
         world = self.world
@@ -239,11 +345,31 @@ class ObservationTests(SimulationTest):
         with self.assertRaises(ValueError):
             self.cow.get_current_obs(np.empty(10))
 
+    def test_movement_rows_do_not_alias_across_tiles_or_retained_observations(self):
+        world = empty_world((9, 9))
+        animals = [Cow(self.agent) for _ in range(65)]
+        for animal, tile in zip(animals, world.flat_tiles):
+            world.add_creature(animal, tile.in_map_position)
+        world.movement_cache = world._day_costs
+        first = animals[0].get_current_obs()
+        original = first.copy()
+        for animal in animals[1:]:
+            animal.get_current_obs()
+        rows = list(world._day_costs.values())
+        self.assertEqual(len({row.ctypes.data for row in rows}), len(animals))
+        world._day_costs.clear()
+        world.water_relative_height.fill(1)
+        changed = animals[0].get_current_obs()
+        self.assertIs(rows[0], world._day_costs[animals[0].tile])
+        np.testing.assert_array_equal(changed[7::4], original[7::4] + 4)
+        np.testing.assert_array_equal(first, original)
+
     def test_reset_discards_all_movement_state(self):
         self.observe()
         self.world.reset()
         self.assertFalse(self.world._day_costs)
         self.assertIsNone(self.world._movement_snapshot)
+        self.assertIsNone(self.world._movement_rows)
 
     def test_custom_cost_can_depend_on_live_state(self):
         def custom(source, target):
@@ -264,12 +390,14 @@ class ObservationTests(SimulationTest):
         self.assertIsNone(Rollout(7, steps=0, jit=False).run().movement_frame)
 
     def test_compiled_frames_match_python_on_wrapped_grids(self):
-        for size in ((1, 2), (7, 11)):
+        for size in ((1, 1), (1, 2), (3, 1), (7, 11)):
             world = World(size, seed=7)
             kernel = world.movement_frame
             rng = np.random.default_rng(42)
             world.moisture_level_mat[:] = rng.choice([0.0, 0.24, 0.25], size)
             world.water_relative_height[:] = rng.choice([0.0, 1e-5, 0.01], size)
+            world.add_creature(Cow(None), (0, 0))
+            world.flat_tiles[-1].add_dead_creature(1, Cow(None))
             for species in (Cow, Wolf):
                 animal = species(None)
                 for tile in world.flat_tiles:

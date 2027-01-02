@@ -23,31 +23,49 @@ class Animal(Creature):
             return np.empty(42), np.empty(42)
         return None
 
-    def _movement_frame(self, *, borrow=False):
-        # Six self features, then food, movement, occupant ID and count per tile.
-        # Only the movement column is stable between actions.
-        cost = self.get_movement_difficulty
-        # A custom movement rule may also depend on food or other animals.
-        cache = self.world.movement_cache if cost is get_movement_difficulty_walk_swim else None
-        key = (self.tile, self.VISION_DISTANCE, cost)
-        frame = cache.get(key) if cache is not None else None
-        if frame is None:
-            world = self.world
-            if (world.movement_frame is not None and self.VISION_DISTANCE == 1
-                    and cost is get_movement_difficulty_walk_swim):
-                frame = world.movement_frame(world.height_mat, world.water_relative_height,
-                                             world.moisture_level_mat, self.tile.in_map_position,
-                                             self.tile.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3)
-            else:
-                tiles = self.tile.get_surrounding_tile(self.VISION_DISTANCE)
-                frame = np.zeros(6 + 4 * len(tiles))
-                for index, target in zip(range(7, len(frame), 4), tiles):
-                    frame[index] = cost(self.tile, target)
-            if cache is None:
-                return frame
-            cache[key] = frame
-        # Both replay and frame stacking can retain observations indefinitely.
-        return frame if borrow else frame.copy()
+    def _movement_frame(self, cost):
+        """Build the terrain column on a cache miss."""
+        world, tile = self.world, self.tile
+        if (world.movement_frame is not None and self.VISION_DISTANCE == 1
+                and cost is get_movement_difficulty_walk_swim):
+            # Only cached terrain columns stay private. Public observations
+            # outside a turn and days with more than 64 rows own their storage.
+            frame = None
+            cache = world.movement_cache
+            if cache is not None and len(cache) < 64:
+                if world._movement_rows is None:
+                    world._movement_rows = tuple(np.zeros((64, 42)))
+                frame = world._movement_rows[len(cache)]
+            return world.movement_frame(world.height_mat, world.water_relative_height,
+                                        world.moisture_level_mat, tile.in_map_position,
+                                        tile.water.MOISTURE_LEVEL_TO_RISE_HEIGHT * 0.3, frame)
+        tiles = tile.get_surrounding_tile(self.VISION_DISTANCE)
+        frame = np.zeros(6 + 4 * len(tiles))
+        for index, target in zip(range(7, len(frame), 4), tiles):
+            frame[index] = cost(tile, target)
+        return frame
+
+    def _predict_live(self):
+        """Use the fused controller only for the standard live grid and diet."""
+        world = self.world
+        grid = world.observation_grid
+        meat = type(self).has_food is Wolf.has_food
+        if (grid is None or world.movement_frame is None or self.VISION_DISTANCE != 1
+                or self.get_movement_difficulty is not get_movement_difficulty_walk_swim
+                or type(self).get_current_obs is not Animal.get_current_obs
+                or "get_current_obs" in vars(self)
+                or not (meat or (type(self).has_food is Animal.has_food
+                                 and self.CONSUMABLE_FOOD_TYPES == (vegetation.Grass.GROUP,)))):
+            self._update_obs(refresh=True)
+            return self._controller.predict(self.observation)
+        cache = world.movement_cache
+        movement = cache.get(self.tile) if cache is not None else None
+        if movement is None:
+            movement = self._movement_frame(get_movement_difficulty_walk_swim)
+            if cache is not None:
+                world.cache_movement(self.tile, movement)
+        self.observation = self._direct_input
+        return self._live_predictor(self, movement, grid.cells, int(meat), self._controller.action_space)
 
     def get_current_obs(self, out=None):
         """Return an independent frame unless a decision buffer is supplied."""
@@ -56,17 +74,30 @@ class Animal(Creature):
                 out = None
             elif out.shape != (42,):
                 raise ValueError("A radius-one observation needs a 42-element buffer")
-        movement = self._movement_frame(borrow=out is not None)
-        obs = movement if out is None else out
+        world = self.world
+        cost = self.get_movement_difficulty
+        # A custom rule may depend on live features. Only the standard row
+        # is stable between decisions and can be shared with Move.
+        cache = world.movement_cache if cost is get_movement_difficulty_walk_swim else None
+        if cache is None:
+            movement = self._movement_frame(cost)
+            obs = movement if out is None else out
+        else:
+            key = self.tile if self.VISION_DISTANCE == 1 else (self.tile, self.VISION_DISTANCE)
+            movement = cache.get(key)
+            if movement is None:
+                movement = self._movement_frame(cost)
+                world.cache_movement(key, movement)
+            obs = movement.copy() if out is None else out
         # A cow normally searches for just one plant group. Resolve its diet
         # once per frame, preserving custom diets and other species' food rules.
         diet = self.CONSUMABLE_FOOD_TYPES
         group = diet[0] if type(self).has_food is Animal.has_food and len(diet) == 1 else None
-        grid = self.world.observation_grid
-        if grid is not None and self.VISION_DISTANCE == 1 and self.world.movement_frame is not None:
+        grid = world.observation_grid
+        if grid is not None and self.VISION_DISTANCE == 1 and world.movement_frame is not None:
             meat = type(self).has_food is Wolf.has_food
             if meat or group == vegetation.Grass.GROUP:
-                grid.fill(obs, movement, self, meat=meat)
+                grid.fill(obs, movement, self, meat)
                 return obs
         if obs is not movement:
             obs[:] = movement
@@ -128,7 +159,7 @@ class Wolf(Animal):
     TYPE = "wolf"
     MAX_HP: float = 10.0
     MAX_MOVEMENT_POINTS: float = 12.0
-    MAX_FOOD_SUPPLY: float = 30.0
+    MAX_FOOD_SUPPLY: float = 15.0
     CONSUMABLE_FOOD_TYPES = (world_properties.MEAT,)  # "fruit", "meat", "rotten meat"
     MAX_SPECIES_CNT: int = 10  # species amount the tile cannot overreach this value
     CREATURE_ID: int = world_properties.WOLF_ID  # Zero 0 reserved for no creature. Used by agents to distinguish between different species.

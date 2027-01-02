@@ -11,6 +11,11 @@ except ImportError:
     bind_random = None
 
 try:
+    from ._seed_trials import bind_action
+except ImportError:
+    bind_action = None
+
+try:
     from ._seed_trials import population_draw
 except ImportError:
     population_draw = None
@@ -22,6 +27,9 @@ class _WorldRandom(random.Random):
     def __init__(self, seed=None):
         self._bits = np.random.MT19937(0)
         self.random = self._native_draw = bind_random(self._bits)
+        # Bind the generator once. Random policies still draw one action at
+        # a time, interleaved with world events and population changes.
+        self.draw_action = bind_action(self._native_draw) if bind_action else None
         self._growth_stream = None
         super().__init__(seed)
 
@@ -70,10 +78,14 @@ WorldRandom = _WorldRandom if bind_random is not None else random.Random
 _native_randint = _WorldRandom.randint
 
 
-def growth_stream(rng, draw, wrap):
+def has_native_stream(rng, draw):
     """Instrumented and overridden draws must pass through the caller's methods."""
-    if (type(rng) is _WorldRandom and draw is rng._native_draw
-            and getattr(rng.randint, "__func__", None) is _native_randint):
+    return (type(rng) is _WorldRandom and draw is rng._native_draw
+            and getattr(rng.randint, "__func__", None) is _native_randint)
+
+
+def growth_stream(rng, draw, wrap):
+    if has_native_stream(rng, draw):
         if rng._growth_stream is None:
             rng._growth_stream = wrap(np.random.Generator(rng._bits))
         return rng._growth_stream

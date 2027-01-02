@@ -60,6 +60,50 @@ bound_stream(PyObject *draw)
 
 /* Planting and population loss use randint(1, limit). Match Python's
    getrandbits(limit.bit_length()) rejection loop, even at powers of two. */
+static int
+draw_population(bitgen_t *stream, int limit)
+{
+    int shift = 32;
+    for (int n = limit; n; n >>= 1) {
+        --shift;
+    }
+    uint32_t value;
+    do {
+        value = stream->next_uint32(stream->state) >> shift;
+    } while (value >= (uint32_t)limit);
+    return (int)value + 1;
+}
+
+static PyObject *
+stream_action(PyObject *owner, PyObject *size)
+{
+    long limit = PyLong_AsLong(size);
+    if (limit == -1 && PyErr_Occurred()) {
+        return NULL;
+    }
+    if (limit < 1 || limit > INT32_MAX) {
+        PyErr_SetString(PyExc_ValueError, "invalid action space");
+        return NULL;
+    }
+    bitgen_t *stream = get_stream(owner);
+    if (stream == NULL) {
+        return NULL;
+    }
+    return PyLong_FromLong(draw_population(stream, (int)limit) - 1);
+}
+
+static PyObject *
+bind_action(PyObject *module, PyObject *draw)
+{
+    static PyMethodDef method = {"draw_action", stream_action, METH_O, NULL};
+    if (bound_stream(draw) == NULL) {
+        PyErr_SetString(PyExc_TypeError, "expected a native world draw");
+        return NULL;
+    }
+    /* Share the owning tuple, so the generator outlives either callable. */
+    return PyCFunction_New(&method, PyCFunction_GET_SELF(draw));
+}
+
 static PyObject *
 population_draw(PyObject *module, PyObject *args)
 {
@@ -76,15 +120,7 @@ population_draw(PyObject *module, PyObject *args)
         PyErr_SetString(PyExc_ValueError, "expected a positive population limit");
         return NULL;
     }
-    int shift = 32;
-    for (int n = limit; n; n >>= 1) {
-        --shift;
-    }
-    uint32_t value;
-    do {
-        value = stream->next_uint32(stream->state) >> shift;
-    } while (value >= (uint32_t)limit);
-    return PyLong_FromUnsignedLong(value + 1);
+    return PyLong_FromLong(draw_population(stream, limit));
 }
 
 static int
@@ -245,12 +281,17 @@ scatter_grid(PyObject *module, PyObject *args)
 {
     PyObject *sources, *draw, *index_of, *grass, *land, *evolve;
     Py_buffer sizes, counts, moisture, indices = {0}, kind = {0}, sand = {0};
+    Py_buffer neighbors = {0}, depths = {0};
+    double evolution = 0, min_size = 0;
+    int empty_kind = 0;
+    PyObject *install = NULL;
     Py_ssize_t width;
     double grass_coeff, grass_limit, cactus_coeff, cactus_limit, dry;
-    if (!PyArg_ParseTuple(args, "OOOOOO(n(dd)(dd)d)y*y*y*|y*y*", &sources, &draw,
+    if (!PyArg_ParseTuple(args, "OOOOOO(n(dd)(dd)d)y*y*y*|y*y*(y*y*d)(Oid)", &sources, &draw,
                           &index_of, &grass, &land, &evolve, &width,
                           &grass_coeff, &grass_limit, &cactus_coeff, &cactus_limit,
-                          &dry, &sizes, &counts, &moisture, &kind, &sand)) {
+                          &dry, &sizes, &counts, &moisture, &kind, &sand,
+                          &neighbors, &depths, &evolution, &install, &empty_kind, &min_size)) {
         return NULL;
     }
     PyObject *it = NULL, *source = NULL;
@@ -285,6 +326,16 @@ scatter_grid(PyObject *module, PyObject *args)
         if (it == NULL) {
             goto done;
         }
+    }
+    if (neighbors.obj != NULL &&
+        (stream == NULL || kind.obj == NULL || counts.readonly || width != 25 ||
+         (install != NULL && (sizes.readonly || !PyCallable_Check(install))) ||
+         neighbors.len % (25 * sizeof(int32_t)) != 0 ||
+         neighbors.len / (25 * sizeof(int32_t)) != length ||
+         depths.len != sizes.len || sizes.len % sizeof(double) != 0 ||
+         !(grass_limit >= 1 && grass_limit <= INT32_MAX && grass_limit == (int)grass_limit))) {
+        PyErr_SetString(PyExc_ValueError, "invalid native landing buffers or stream");
+        goto done;
     }
     for (;;) {
         Py_ssize_t i;
@@ -329,6 +380,34 @@ scatter_grid(PyObject *module, PyObject *args)
                 goto done;
             }
             if (success) {
+                int32_t new_grass = -1;
+                if (neighbors.obj != NULL && is_grass) {
+                    int32_t target;
+                    double depth, target_size;
+                    memcpy(&target, (char *)neighbors.buf + (i * width + j) * sizeof(target), sizeof(target));
+                    if (target < 0 || target >= length) {
+                        PyErr_SetString(PyExc_IndexError, "seed destination outside grid");
+                        goto done;
+                    }
+                    memcpy(&depth, (char *)depths.buf + target * sizeof(depth), sizeof(depth));
+                    if (!(depth < 1e-5)) {
+                        continue;
+                    }
+                    if (install != NULL && ((uint8_t *)kind.buf)[target] == empty_kind) {
+                        new_grass = target;
+                    }
+                    memcpy(&target_size, (char *)sizes.buf + target * sizeof(target_size), sizeof(target_size));
+                    if (((uint8_t *)kind.buf)[target] == grass_kind && target_size >= 0) {
+                        /* Even a full slot consumes randint. Later sources read the new count. */
+                        int32_t population;
+                        char *slot = (char *)counts.buf + target * sizeof(population);
+                        memcpy(&population, slot, sizeof(population));
+                        int64_t total = (int64_t)population + 1 + draw_population(stream, (int)grass_limit);
+                        population = total > grass_limit ? (int32_t)grass_limit : (int32_t)total;
+                        memcpy(slot, &population, sizeof(population));
+                        continue;
+                    }
+                }
                 if (source == NULL) {
                     source = PySequence_GetItem(index_of, i);
                     if (source == NULL) {
@@ -339,15 +418,28 @@ scatter_grid(PyObject *module, PyObject *args)
                 if (offset == NULL) {
                     goto done;
                 }
-                PyObject *result = PyObject_CallFunctionObjArgs(land, source, offset, NULL);
+                PyObject *result = PyObject_CallFunctionObjArgs(
+                    new_grass >= 0 ? install : land, source, offset, NULL);
                 Py_DECREF(offset);
                 if (result == NULL) {
                     goto done;
                 }
                 Py_DECREF(result);
+                if (new_grass >= 0) {
+                    /* Publish the Python handle before drawing, exactly as plant()
+                       does. A later landing must see this population immediately. */
+                    double initial = min_size + stream->next_double(stream->state) * 0.5;
+                    int32_t n = draw_population(stream, (int)grass_limit);
+                    if (n < (int)grass_limit) {
+                        ++n;
+                    }
+                    memcpy((char *)sizes.buf + new_grass * sizeof(initial), &initial, sizeof(initial));
+                    memcpy((char *)counts.buf + new_grass * sizeof(n), &n, sizeof(n));
+                }
             }
         }
-        if (is_grass && water < dry && (it != NULL || ((uint8_t *)sand.buf)[i])) {
+        if (is_grass && water < dry && (it != NULL || ((uint8_t *)sand.buf)[i]) &&
+            (neighbors.obj == NULL || stream->next_double(stream->state) < evolution)) {
             if (source == NULL) {
                 source = PySequence_GetItem(index_of, i);
                 if (source == NULL) {
@@ -368,6 +460,8 @@ done:
     PyBuffer_Release(&indices);
     PyBuffer_Release(&kind);
     PyBuffer_Release(&sand);
+    PyBuffer_Release(&neighbors);
+    PyBuffer_Release(&depths);
     PyBuffer_Release(&sizes);
     PyBuffer_Release(&counts);
     PyBuffer_Release(&moisture);
@@ -378,6 +472,9 @@ done:
 }
 
 static PyMethodDef methods[] = {
+    {"bind_action", bind_action, METH_O, "Bind zero-based action draws to a world stream."},
+    {"scatter_install", scatter_grid, METH_VARARGS, "Initialize new grass in the native trial stream."},
+    {"scatter_cached", scatter_grid, METH_VARARGS, "Use wrapped destinations for built-in grass landings."},
     {"scatter_indices", scatter_grid, METH_VARARGS, "Spread seeds from frozen numeric slots."},
     {"population_draw", population_draw, METH_VARARGS, "Draw an integer from 1 through limit."},
     {"bind_random", bind_random, METH_O, "Bind a world's NumPy bit generator to a scalar draw."},

@@ -7,7 +7,8 @@ import hashlib
 from time import perf_counter
 from unittest.mock import patch
 
-from agents.agents import NeatCow, RandomAgent
+from agents.agents import NeatAgent, NeatCow, RandomAgent
+from agents.neat_inference import CompiledNetwork
 from agents.neat_checkpoint import checkpoint_location, latest_checkpoint, load_best_genome
 from agents.training_setup import DEFAULT_SETUP, NEAT, load_setup
 from benchmarks.paths import add_json_argument, write_result
@@ -76,13 +77,17 @@ def measure(genome, config, steps, seeds, *, optimized=True, scenario=None):
             species.update(op.spec.species for op in scenario.opponents)
             for other in species - {learner.species}:
                 watch(other, "_update_obs", "opponent_observations")
+                watch(other, "_movement_frame", "opponent_movement_rows", "opponent_movement_rows")
                 watch(other, "make_actions", "opponent_turns")
             # Instrument the base method so random agents still skip their frames.
             if any(op.spec.algorithm == "random" for op in scenario.opponents):
                 watch(RandomAgent, "predict", "random_policy", "random_actions")
-            for policy in {NEAT[op.spec.creature] for op in scenario.opponents
-                           if op.spec.algorithm == "neat"} - {learner}:
-                watch(policy, "predict", "opponent_policy", "opponent_actions")
+            if any(op.spec.algorithm == "neat" and NEAT[op.spec.creature] is not learner
+                   for op in scenario.opponents):
+                # Wrapping the opponent subclass would look like a custom
+                # predictor and disable fusion. The learner is wrapped above.
+                watch(NeatAgent, "predict", "opponent_policy", "opponent_actions")
+                watch(CompiledNetwork, "activate_live", "opponent_live_inference", "opponent_actions")
         for action in {action for cls in species for action in cls.AVAILABLE_ACTIONS}:
             watch(action, "make_action", "actions")
         start = perf_counter()

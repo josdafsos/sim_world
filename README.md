@@ -267,10 +267,18 @@ or scan a directory for reward logs. Use `--output` with an HTML filename
 to save a standalone interactive chart without opening a browser. Static
 images such as PNG use Kaleido and need Chrome or Chromium installed.
 
+Each run shows the logged rewards as a faint line and their trailing mean
+as a thicker line. Drag **Rolling window** or enter a width below the
+chart to update all runs together. The width counts CSV rows. With the
+default logging interval of 1,000 steps, 10 rows cover 10,000 steps.
+Early points use all available rows until the window fills.
+Use `--rolling-window` to set the starting width (default 10) or the
+fixed width for a static image. The slider also works in saved HTML.
+
 ```sh
 python plot_rewards.py agents/dqn_cow/refactored_cow_rewards.csv
 python plot_rewards.py agents/neat_cow --output neat-progress.png
-python plot_rewards.py agents/neat_wolf --output wolf-progress.html
+python plot_rewards.py agents/neat_wolf --rolling-window 20 --output wolf-progress.html
 python plot_rewards.py agents/dqn_cow agents/neat_cow --output comparison.html
 ```
 

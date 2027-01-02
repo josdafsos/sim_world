@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import numpy as np
 
-import creatures
 import vegetation
 from simulation import hydrology
 from creatures import Cow
@@ -71,11 +70,13 @@ def count_work(world):
     plant_np.sum = counted(np.sum, "plant_sums", cells="plant_sum_cells")
     growth = getattr(world, "growth_kernel", None)
     erosion = getattr(world, "erosion_targets", None)
+    active = getattr(world, "active_indices", None)
+    scan = counted(active, "mask_scans", cells="mask_cells") if active else None
 
-    def counted_erosion(change, outgoing):
+    def counted_erosion(change, outgoing, *args):
         counts["mask_scans"] += 1
         counts["mask_cells"] += change.size
-        return erosion(change, outgoing)
+        return erosion(change, outgoing, *args)
 
     def counted_growth(grid, indices, samples, *args):
         # A fused batch reads the same 25 cells per plant without calling np.sum.
@@ -94,7 +95,7 @@ def count_work(world):
         counts["tile_lookups"] += (len(frame) - 6) // 4
         return frame
 
-    movement = counted(Cow.get_movement_difficulty, "movement_costs")
+    movement = counted(getattr(world, "walk_swim_cost", None), "movement_costs")
     kernel = getattr(world, "movement_frame", None)
 
     def counted_kernel(*args):
@@ -106,11 +107,11 @@ def count_work(world):
     with (patch.object(hydrology, "np", water_np),
           patch.object(vegetation, "np", plant_np),
           patch.object(world, "growth_kernel", counted_growth if growth else None, create=True),
+          patch.object(world, "active_indices", scan, create=True),
           patch.object(world, "erosion_targets", counted_erosion if erosion else None, create=True),
           patch.object(vegetation.Vegetation, "rng", plant_rng),
           patch.object(Cow, "get_current_obs", observe),
-          patch.object(Cow, "get_movement_difficulty", staticmethod(movement)),
-          patch.object(creatures, "get_movement_difficulty_walk_swim", movement),
+          patch.object(world, "walk_swim_cost", movement, create=True),
           patch.object(world, "movement_frame", counted_kernel if kernel else None, create=True),
           patch.object(world, "get_creature_on_tile", counted_lookup),
           patch.object(world, "creatures", stacks)):

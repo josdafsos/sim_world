@@ -4,6 +4,7 @@ import neat
 from neat import activations, aggregations
 import numpy as np
 from numba import njit
+from simulation.jit_movement import _fill_live
 
 
 # Compile the installed activation functions themselves. Custom functions
@@ -14,31 +15,32 @@ _tanh, _sigmoid, _relu, _identity = (njit(inline="always")(fn) for fn in _ACTIVA
 
 
 @njit(inline="always")
-def _activate(inputs, previous, current, nodes, offsets, sources, weights, biases, responses, kinds):
-    for i in range(len(inputs)):
-        previous[i] = inputs[i]
-        current[i] = inputs[i]
-    for i, target in enumerate(nodes):
+def _activate(inputs, previous, current, nodes, params, sources, weights):
+    if inputs is not None:
+        for i in range(len(inputs)):
+            previous[i] = inputs[i]
+            current[i] = inputs[i]
+    for i in range(len(nodes)):
+        target, start, stop, kind = nodes[i, 0], nodes[i, 1], nodes[i, 2], nodes[i, 3]
         total = 0.0
-        for j in range(offsets[i], offsets[i + 1]):
+        for j in range(start, stop):
             total += previous[sources[j]] * weights[j]
-        value = biases[i] + responses[i] * total
-        if kinds[i] == 0:
+        value = params[i, 0] + params[i, 1] * total
+        if kind == 0:
             current[target] = _tanh(value)
-        elif kinds[i] == 1:
+        elif kind == 1:
             current[target] = _sigmoid(value)
-        elif kinds[i] == 2:
+        elif kind == 2:
             current[target] = _relu(value)
         else:
             current[target] = _identity(value)
 
 
 @njit(cache=True)
-def _advance(inputs, previous, current, outputs, actions, nodes, offsets, sources, weights, biases, responses, kinds):
-    _activate(inputs, previous, current, nodes, offsets, sources, weights, biases, responses, kinds)
+def _advance(inputs, previous, current, start, outputs, actions, nodes, params, sources, weights):
+    _activate(inputs, previous, current, nodes, params, sources, weights)
     if not actions:  # Public activate() reads all the values from the new buffer.
         return 0
-    start = len(inputs)
     if outputs == 1:
         # Legacy single-output policies scale a tanh value to an action index.
         scaled = (current[start] + 1) * actions / 2
@@ -54,6 +56,14 @@ def _advance(inputs, previous, current, outputs, actions, nodes, offsets, source
     return best
 
 
+@njit(cache=True)
+def _live_action(values, movement, source, cells, food_column, kind, hp, supply, points, count, change,
+                 outputs, actions, nodes, params, sources, weights):
+    """The first 42 slots are the input frame of this stack's feed-forward graph."""
+    _fill_live(values, movement, source, cells, food_column, kind, hp, supply, points, count, change)
+    return _advance(None, values, values, 42, outputs, actions, nodes, params, sources, weights)
+
+
 class CompiledNetwork:
     """A shared numeric graph with private, reusable activation buffers."""
 
@@ -66,6 +76,8 @@ class CompiledNetwork:
         # Feed-forward nodes read earlier nodes in the same pass. Recurrent
         # nodes always read the previous pass, even for an acyclic subgraph.
         self.current = np.zeros(size) if recurrent else self.previous
+        # A feed-forward controller may let a stack fill its input slots in place.
+        self.input_frame = None if recurrent else self.previous[:n_inputs]
 
     def fresh(self):
         return CompiledNetwork(self.plan, self.n_inputs, self.n_outputs, len(self.previous), self.recurrent)
@@ -78,14 +90,30 @@ class CompiledNetwork:
         inputs = np.asarray(inputs, dtype=np.float64)
         if inputs.shape != (self.n_inputs,):
             raise ValueError(f"Expected {self.n_inputs} NEAT inputs, got shape {inputs.shape}")
-        index = _advance(inputs, self.previous, self.current, self.n_outputs, actions, *self.plan)
+        nodes, params, sources, weights = self.plan
+        index = _advance(inputs, self.previous, self.current, self.n_inputs, self.n_outputs,
+                         actions, nodes, params, sources, weights)
         self.previous, self.current = self.current, self.previous
         return index
 
     def activate_action(self, inputs, actions):
         if self.n_outputs != actions and self.n_outputs != 1:
             raise ValueError(f"Expected {actions} NEAT outputs, got {self.n_outputs}")
+        if inputs is not None and inputs is self.input_frame:
+            return _advance(None, self.previous, self.current, self.n_inputs, self.n_outputs, actions, *self.plan)
         return self._step(inputs, actions)
+
+    def activate_live(self, animal, movement, cells, food_column, actions):
+        """Fill the private input frame and evaluate it in one JIT call."""
+        if self.recurrent or self.n_inputs != 42 or self.n_outputs not in (1, actions):
+            raise ValueError("Live inference requires a compatible single-frame feed-forward network")
+        nodes, params, sources, weights = self.plan
+        return _live_action(self.previous, movement, animal.tile.in_map_position, cells, food_column,
+                            animal.CREATURE_NORMALIZED_ID, animal.current_hp / animal.MAX_HP,
+                            animal.current_food / animal.MAX_FOOD_SUPPLY,
+                            animal.movement_points / animal.MAX_MOVEMENT_POINTS,
+                            animal.species_cnt / animal.MAX_SPECIES_CNT, animal.species_cnt_change,
+                            self.n_outputs, actions, nodes, params, sources, weights)
 
     def activate(self, inputs):
         self._step(inputs, 0)
@@ -95,23 +123,21 @@ class CompiledNetwork:
 def compile_network(network):
     """Pack a phenotype once, with a transparent fallback for unsupported rules."""
     slots = {key: i for i, key in enumerate([*network.input_nodes, *network.output_nodes])}
-    nodes, offsets, sources, weights = [], [0], [], []
-    biases, responses, kinds = [], [], []
+    nodes, params, sources, weights = [], [], [], []
     for key, activation, aggregation, bias, response, links in network.node_evals:
         if aggregation is not aggregations.sum_aggregation or activation not in _ACTIVATIONS:
             return network
-        nodes.append(slots.setdefault(key, len(slots)))
-        kinds.append(_ACTIVATIONS.index(activation))
-        biases.append(bias)
-        responses.append(response)
+        target = slots.setdefault(key, len(slots))
+        start = len(sources)
         for source, weight in links:
             sources.append(slots.setdefault(source, len(slots)))
             weights.append(weight)
-        offsets.append(len(sources))
-    plan = (np.asarray(nodes, dtype=np.intp), np.asarray(offsets, dtype=np.intp),
-            np.asarray(sources, dtype=np.intp), np.asarray(weights, dtype=np.float64),
-            np.asarray(biases, dtype=np.float64), np.asarray(responses, dtype=np.float64),
-            np.asarray(kinds, dtype=np.int8))
+        nodes.append((target, start, len(sources), _ACTIVATIONS.index(activation)))
+        params.append((bias, response))
+    # Keep node metadata together and pass fewer arrays through the JIT boundary.
+    plan = (np.asarray(nodes, dtype=np.intp).reshape(-1, 4),
+            np.asarray(params, dtype=np.float64).reshape(-1, 2),
+            np.asarray(sources, dtype=np.intp), np.asarray(weights, dtype=np.float64))
     return CompiledNetwork(plan, len(network.input_nodes), len(network.output_nodes),
                            len(slots), isinstance(network, neat.nn.RecurrentNetwork))
 

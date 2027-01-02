@@ -35,11 +35,12 @@ has its own budget so fewer calls in one area cannot hide extra work elsewhere.
 | `water_pads`, `water_pad_cells` | Terrain `pad` calls and input cells used for wrapped water flow |
 | `plant_sums`, `plant_sum_cells` | Moisture reduction batches (NumPy or compiled) and input values, currently 25 per plant |
 | `plant_random_draws` | Direct calls to `random.random()` in plant code, including seed spread |
-| `observations`, `movement_costs` | Cow observation builds and movement difficulty calculations, including nine per compiled neighborhood |
+| `observations`, `movement_costs` | Cow observation builds and movement calculations, counting one per scalar call and nine per compiled neighborhood. Reusing an existing cost adds zero. |
 | `tile_lookups`, `stack_probes` | Occupancy queries and entries actually visited in the creature list during those queries |
 
-Compiled water flow reads wrapped neighbors directly, eliminating both daily
-water pads. The mask counters still include erosion. The compiled growth
+Compiled water flow refreshes the borders of two reusable grids, avoiding
+both daily NumPy pad calls. The mask counters include erosion and the
+compiled scan of occupied plant slots. The compiled growth
 planner reads live water using wrapped indices for each axis. The benchmark
 counts the same 25 samples per plant even when no temporary window is created.
 
@@ -62,7 +63,8 @@ The three random-cow references were measured again with 25-day body
 lifetimes. Removing the daily decay rolls changed the subsequent random
 draws. The maps and world-only references are unchanged.
 The one-day test in `tests/test_architecture.py` also guards the optimized paths.
-The movement cache adds three array copies on the first turn. Subsequent
+The movement cache copies three terrain arrays when it stores its first row.
+Random-only runs skip these copies. Subsequent
 turns with cached costs use one compiled comparison of all three arrays
 or separate NumPy comparisons with JIT disabled. These scans are outside
 the vegetation and erosion mask counters. Tile lookup counts include one
@@ -104,6 +106,25 @@ them. Use `--baseline candidate.json` to check against that file.
   if they diverge. Neither mode renders or trains a neural network.
 
 ## Finding bottlenecks
+
+The [movement and buffer comparison](turn_buffers.md) covers rejected
+moves, movement rows, plant scans and the water solver. The training
+profiler separates opponent terrain row construction into
+`opponent_movement_rows` and counts each row built.
+
+The [action and inference comparison](action_inference.md) measures the
+shorter decision loop, combined observation and policy evaluation, and
+native grass initialization. The training profiler reports the combined
+kernel as `opponent_live_inference`. It counts its decisions once in
+`opponent_actions`.
+
+The [worker cache comparison](worker_caches.md) measures starting terrain
+reuse, scalar movement, direct NEAT inputs and native seed landings.
+The training profiler uses the same worker caches as the trainer. The first
+evaluation of a new seed on a worker includes filling its starting grid.
+
+The [movement and turn comparison](movement_and_turns.md) measures reuse of
+movement costs, action handling and live observation assembly in wolf training.
 
 The [wolf training comparison](wolf_turns.md) measures random and frozen
 NEAT opponents, native action draws and stacked decision buffers.
